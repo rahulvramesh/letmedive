@@ -140,12 +140,15 @@ pub fn spawn_controller(
     rt.spawn(async move {
         let _keep_open = sig_tx;
         let mut active: Option<(UnboundedSender<Control>, tokio::task::JoinHandle<()>)> = None;
+        // Checked when each message arrives: a session can end while we wait.
+        let running = |active: &Option<(UnboundedSender<Control>, tokio::task::JoinHandle<()>)>| {
+            active.as_ref().filter(|(_, h)| !h.is_finished()).map(|(c, _)| c.clone())
+        };
         loop {
-            let running = active.as_ref().filter(|(_, h)| !h.is_finished()).map(|(c, _)| c.clone());
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     None => break,
-                    Some(Command::Submit { text, hint_pid }) => match running {
+                    Some(Command::Submit { text, hint_pid }) => match running(&active) {
                         Some(ctl) => { let _ = ctl.send(Control::Steer(text)); }
                         None => {
                             let (ctl_tx, ctl_rx) = unbounded_channel();
@@ -153,12 +156,12 @@ pub fn spawn_controller(
                             active = Some((ctl_tx, handle));
                         }
                     },
-                    Some(Command::Stop) => if let Some(ctl) = running {
+                    Some(Command::Stop) => if let Some(ctl) = running(&active) {
                         worker.stop();
                         let _ = ctl.send(Control::Stop("you stopped it".into()));
                     },
                 },
-                Some(signal) = sig_rx.recv() => if let Some(ctl) = running {
+                Some(signal) = sig_rx.recv() => if let Some(ctl) = running(&active) {
                     worker.stop();
                     let why = match signal {
                         crate::mac::watch::UserSignal::EscapeTwice => "you pressed Esc twice",
