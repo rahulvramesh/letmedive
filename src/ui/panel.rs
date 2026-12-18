@@ -122,9 +122,9 @@ impl Panel {
                 self.heard = SharedString::default();
                 self.submit(text.clone(), window, cx);
             }
-            EarEvent::Note { msg } | EarEvent::Error { msg } => {
-                self.heard = truncate(msg, 80).into()
-            }
+            // Notes, such as falling back to cloud speech, only go to the log.
+            EarEvent::Note { .. } => {}
+            EarEvent::Error { msg } => self.heard = truncate(msg, 80).into(),
         }
         cx.notify();
     }

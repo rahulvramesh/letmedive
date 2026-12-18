@@ -58,6 +58,10 @@ pub fn run() {
     let heard_tx = key_tx.clone();
     let panel_msgs = key_tx.clone();
     let takeover = std::env::var_os("LETMEDIVE_NO_TAKEOVER").is_none();
+    // Ask for every permission up front, so no prompt lands mid-task. The
+    // microphone prompt comes from starting the ear below.
+    ax::is_trusted(true);
+    crate::mac::screen::request_access();
     // Like Skydive, the microphone is open from the start; ⌥D mutes it.
     let mut listening = !matches!(
         std::env::var("LETMEDIVE_VOICE").as_deref(),

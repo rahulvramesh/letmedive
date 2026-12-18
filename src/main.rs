@@ -9,7 +9,18 @@ mod mac;
 mod ui;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let mut log =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    // Inside Letmedive.app there is no terminal to print to.
+    let in_bundle =
+        std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if in_bundle
+        && let Ok(home) = std::env::var("HOME")
+        && let Ok(file) = std::fs::File::create(format!("{home}/Library/Logs/Letmedive.log"))
+    {
+        log.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    log.init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a.starts_with("--")) {
         if let Err(e) = cli::run(&args) {

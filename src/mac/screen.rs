@@ -40,6 +40,21 @@ struct Shared {
     frames: u64,
 }
 
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// Asks for Screen Recording if it isn't granted yet. Called at launch so the
+/// prompt doesn't interrupt the first task.
+pub fn request_access() {
+    unsafe {
+        if !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess();
+        }
+    }
+}
+
 pub struct Screen {
     shared: Arc<Mutex<Shared>>,
     stream: SCStream,

@@ -34,8 +34,8 @@ DeepSeek trained for computer use.
    0–1000 grid; [docs/MODEL_NOTES.md](docs/MODEL_NOTES.md) shows why pixels
    don't work with this model.
 5. **You see everything.** A click-through overlay draws Letmedive's cursor
-   gliding along an arc with a trail, a scan line when it looks, sparks while
-   it thinks, a ripple and spark burst on each click, and labeled highlights
+   (a black dart like Skydive's) gliding along an arc, a scan line when it
+   looks, a ripple and spark burst on each click, and labeled highlights
    when it teaches instead of doing. When it has something to tell you, it
    writes it in a large bubble at a spot it picks, dark on bright screens and
    light on dark ones. The bubble closes on your next request, after 12 s, or
@@ -50,11 +50,25 @@ DeepSeek trained for computer use.
 ```sh
 mkdir -p ~/.config/letmedive
 printf %s "$ORCAROUTER_API_KEY" > ~/.config/letmedive/api_key
-cargo run --release
+scripts/bundle.sh --open
 ```
 
-Grant Accessibility, Screen Recording, and Microphone when macOS asks: System Settings →
-Privacy & Security, then allow your terminal, or the app if you bundle it.
+`scripts/bundle.sh` builds `dist/Letmedive.app` and signs it, so macOS asks
+for Microphone, Screen Recording, and Accessibility on behalf of Letmedive
+itself, right at launch. Drag it to Applications if you like, and keep it in
+one place: macOS remembers the screen recording approval by the app's
+location.
+
+The script signs with a Developer ID certificate if your keychain has one,
+and can notarize with `LETMEDIVE_NOTARY_PROFILE`. Otherwise it creates a
+"Letmedive Local Signing" certificate once, in its own keychain
+(`~/Library/Keychains/letmedive-signing.keychain-db`). Either way, rebuilds
+keep the permissions you granted. An ad-hoc signature would lose them on
+every build, so the script never uses one. `LETMEDIVE_SIGN_IDENTITY` and
+`LETMEDIVE_BUNDLE_ID` override the defaults.
+
+The app writes its log to `~/Library/Logs/Letmedive.log`. `cargo run --release`
+still works for development; macOS then asks on behalf of your terminal.
 Esc Esc needs Input Monitoring; ⌥Esc works without it.
 
 - **Talk**, or press **⌥Space** to type a request and press Return. Talking
@@ -95,11 +109,12 @@ Environment variables take precedence over `~/.config/letmedive/config.json`
 | `src/mac/` | Accessibility, ScreenCaptureKit, synthetic input, microphone, takeover watcher |
 | `native/ear.swift` | Microphone capture, Apple speech recognition, and phrase detection |
 | `src/ui/` | GPUI command bar, overlay, message bubbles, and AppKit tweaks |
+| `scripts/bundle.sh` | Builds and signs `Letmedive.app` |
 
 ## Known limits
 
-- It runs from a terminal, so macOS attributes permissions to the terminal. A
-  signed `.app` bundle comes next.
+- Without a Developer ID certificate the app is signed for this Mac only;
+  another Mac's Gatekeeper will refuse it.
 - It can only control the main display.
 - It only reads the frontmost app's accessibility tree; anything else it finds
   from the screenshot.
