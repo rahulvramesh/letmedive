@@ -1,11 +1,9 @@
 //! A transparent, click-through window over the whole screen that shows the
-//! agent at work: Letmedive's own cursor gliding along an arc with a comet
-//! trail, a scan line when it looks at the screen, orbiting sparks while it
-//! thinks, ripples and a spark burst on clicks, a breathing glow around the
+//! agent at work: Letmedive's own cursor gliding along an arc, a scan line
+//! when it looks at the screen, ripples and a spark burst on clicks, a breathing glow around the
 //! screen edge, and labeled highlights for `point`. ScreenCaptureKit leaves
 //! the whole window out of the model's screenshots.
 
-use std::collections::VecDeque;
 use std::f64::consts::TAU;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -24,9 +22,10 @@ fn accent(alpha: f32) -> Hsla {
     hsla(ACCENT_HUE, 0.95, 0.72, alpha)
 }
 
-/// Letmedive's pointer, drawn after Skydive's: a small black arrow with a
-/// white outline and a soft shadow. 120×120 px with its tip at (16, 16),
-/// drawn at 28×28 points.
+/// Letmedive's pointer, after Skydive's: a black dart with rounded corners,
+/// a thin white rim, and a soft shadow. 56×56 px drawn at 28×28 points, so
+/// on Retina screens every pixel lands on one screen pixel; the tip is 4
+/// points in from the top-left.
 static CURSOR: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
@@ -34,10 +33,9 @@ static CURSOR: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 const CURSOR_SIZE: (f32, f32) = (28.0, 28.0);
-const CURSOR_TIP: f32 = 16.0 * 28.0 / 120.0;
+const CURSOR_TIP: f32 = 4.0;
 
 const RIPPLE: Duration = Duration::from_millis(560);
-const TRAIL: Duration = Duration::from_millis(280);
 const SCAN: Duration = Duration::from_millis(650);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,7 +90,6 @@ pub struct Overlay {
     phase_since: Instant,
     born: Instant,
     glide: Option<Glide>,
-    trail: VecDeque<((f64, f64), Instant)>,
     caption: Option<String>,
     ripples: Vec<((f64, f64), Instant)>,
     marks: Vec<Mark>,
@@ -106,7 +103,6 @@ impl Overlay {
             phase_since: Instant::now(),
             born: Instant::now(),
             glide: None,
-            trail: VecDeque::new(),
             caption: None,
             ripples: Vec::new(),
             marks: Vec::new(),
@@ -156,7 +152,6 @@ impl Overlay {
                 self.active = false;
                 self.caption = None;
                 self.glide = None;
-                self.trail.clear();
             }
             _ => return,
         }
@@ -316,51 +311,9 @@ impl Render for Overlay {
         if self.active
             && let Some(glide) = &self.glide
         {
-            let (at, moving) = glide.position();
-            let now = Instant::now();
-            if moving
-                && self
-                    .trail
-                    .back()
-                    .is_none_or(|(p, _)| (p.0 - at.0).hypot(p.1 - at.1) > 1.5)
-            {
-                self.trail.push_back((at, now));
-            }
-            while self.trail.front().is_some_and(|(_, t)| t.elapsed() > TRAIL) {
-                self.trail.pop_front();
-            }
-
-            // Comet trail behind the moving cursor.
-            for (p, t) in &self.trail {
-                let age = t.elapsed().as_secs_f32() / TRAIL.as_secs_f32();
-                let (x, y) = local(*p);
-                root = root.child(dot(
-                    x,
-                    y,
-                    1.5 + 6.5 * (1.0 - age),
-                    accent(0.42 * (1.0 - age)),
-                ));
-            }
-
-            let (x, y) = local(at);
-            // Sparks orbiting the cursor while the model thinks.
-            if self.phase == Phase::Thinking {
-                let (cx, cy) = (x + px(12.), y + px(16.));
-                for k in 0..3 {
-                    let a = clock * TAU * 0.9 + k as f64 * TAU / 3.0;
-                    let (ox, oy) = (
-                        cx + px((a.cos() * 26.0) as f32),
-                        cy + px((a.sin() * 26.0) as f32),
-                    );
-                    root = root.child(dot(
-                        ox,
-                        oy,
-                        3.0,
-                        hsla(0.70 + 0.05 * k as f32, 1.0, 0.8, 0.95),
-                    ));
-                }
-            }
-
+            // Only the pointer moves: no trail or sparks, so it stays as
+            // crisp as a real one.
+            let (x, y) = local(glide.position().0);
             root = root.child(
                 div()
                     .absolute()
