@@ -3,6 +3,7 @@
 
 pub mod llm;
 pub mod session;
+pub mod stt;
 pub mod tools;
 pub mod worker;
 
@@ -44,6 +45,14 @@ pub enum AgentEvent {
         y: f64,
         label: String,
     },
+    /// A message bubble centered at (x, y). `light` means the screen there is
+    /// bright, so the bubble should be dark.
+    Bubble {
+        x: f64,
+        y: f64,
+        text: String,
+        light: bool,
+    },
     Timing {
         step: usize,
         observe_ms: u128,
@@ -72,6 +81,8 @@ pub enum Command {
 
 pub const DEFAULT_BASE_URL: &str = "https://api.orcarouter.ai/v1";
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+/// Used only when on-device speech recognition isn't available.
+pub const DEFAULT_STT_MODEL: &str = "openai/gpt-audio-1.5";
 
 /// Reads the model settings. Environment variables win; apps opened from
 /// Finder get no shell environment, so `~/.config/letmedive/config.json`
@@ -121,6 +132,9 @@ pub fn load_config() -> Result<LlmConfig> {
             .or_else(|| from_file("model"))
             .unwrap_or_else(|| DEFAULT_MODEL.into()),
         extra_body,
+        stt_model: env("LETMEDIVE_STT_MODEL")
+            .or_else(|| from_file("stt_model"))
+            .unwrap_or_else(|| DEFAULT_STT_MODEL.into()),
     })
 }
 

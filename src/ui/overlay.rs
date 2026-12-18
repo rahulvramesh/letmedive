@@ -24,16 +24,17 @@ fn accent(alpha: f32) -> Hsla {
     hsla(ACCENT_HUE, 0.95, 0.72, alpha)
 }
 
-/// Letmedive's pointer (generated with Painter, then cleaned up): 119×144 px
-/// with its tip at (9, 9), drawn at 38×46 points.
+/// Letmedive's pointer, drawn after Skydive's: a small black arrow with a
+/// white outline and a soft shadow. 120×120 px with its tip at (16, 16),
+/// drawn at 28×28 points.
 static CURSOR: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
         include_bytes!("../../assets/cursor.png").to_vec(),
     ))
 });
-const CURSOR_SIZE: (f32, f32) = (38.0, 46.0);
-const CURSOR_TIP: f32 = 9.0 * 46.0 / 144.0;
+const CURSOR_SIZE: (f32, f32) = (28.0, 28.0);
+const CURSOR_TIP: f32 = 16.0 * 28.0 / 120.0;
 
 const RIPPLE: Duration = Duration::from_millis(560);
 const TRAIL: Duration = Duration::from_millis(280);

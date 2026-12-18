@@ -21,6 +21,8 @@ pub struct LlmConfig {
     /// (for example `{"reasoning_effort": "low"}`).
     #[serde(default)]
     pub extra_body: Value,
+    /// Transcribes speech when the Mac can't do it on device.
+    pub stt_model: String,
 }
 
 #[derive(Clone, Debug)]

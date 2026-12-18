@@ -35,6 +35,7 @@ How to work:
 - Keyboard shortcuts are often fastest; super is the Command key.
 - Don't ask the person questions; make a sensible choice. Before sending a message, buying, or deleting anything, stop and call done to say what is ready for them to confirm.
 - Keep any text you write to one short sentence; it is shown on screen.
+- To talk to the person (they ask you to say something, greet them, or ask a question you can answer), use say to write it on their screen, then call done.
 - When the task is done, call done with a one-sentence summary. If the person only asked a question, answer it in done.";
 
 enum Pending {

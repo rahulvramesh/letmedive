@@ -53,6 +53,10 @@ pub enum Action {
         y: f64,
         label: String,
     },
+    Say {
+        text: String,
+        at: Option<(f64, f64)>,
+    },
     Done(String),
 }
 
@@ -139,6 +143,12 @@ pub fn schema() -> Value {
             "Highlight a spot on the person's screen with a short label, without clicking. Use it to show or teach where something is.",
             json!({ "x": x, "y": y, "label": { "type": "string" } }),
             &["x", "y", "label"],
+        ),
+        tool(
+            "say",
+            "Write a short message to the person in a large bubble on their screen: a greeting, an answer, or something they should notice. Give x and y for the bubble's center: an empty, calm area near what the message is about, never over text they are reading or what you are working on.",
+            json!({ "text": { "type": "string", "description": "At most one short sentence." }, "x": x, "y": y }),
+            &["text"],
         ),
         tool(
             "done",
@@ -234,6 +244,10 @@ pub fn parse(name: &str, arguments: &str) -> Result<Action> {
             x: num(&v, "x").context("point needs `x`")?,
             y: num(&v, "y").context("point needs `y`")?,
             label: text(&v, "label").unwrap_or_default(),
+        },
+        "say" => Action::Say {
+            text: text(&v, "text").context("say needs `text`")?,
+            at: num(&v, "x").zip(num(&v, "y")),
         },
         "done" => Action::Done(text(&v, "summary").unwrap_or_else(|| "Done.".into())),
         other => bail!("unknown tool `{other}`"),

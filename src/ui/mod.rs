@@ -1,6 +1,7 @@
 //! The GPUI app: the command panel and the screen overlay, a global hotkey,
 //! and the pump that feeds agent events into both.
 
+mod bubble;
 mod native;
 mod overlay;
 mod panel;
@@ -16,17 +17,26 @@ use gpui::{
     actions, point, prelude::*, px, size,
 };
 
-use crate::agent::{self, AgentEvent, Command};
+use crate::agent::{self, AgentEvent, Command, stt};
 use crate::mac::ax;
+use crate::mac::ear::{self, EarEvent};
 use overlay::Overlay;
 use panel::Panel;
 
 actions!(letmedive, [Quit]);
 
-enum Msg {
+pub(crate) enum Msg {
     Agent(AgentEvent),
+    Ear(EarEvent),
+    /// The cloud transcriber's text for one phrase.
+    Heard(Option<String>),
     Toggle,
+    Mic,
     Stop,
+    /// A new command: the last message bubble goes away.
+    Dismiss,
+    /// The bubble with this number timed out.
+    Expire(u64),
 }
 
 pub fn run() {
@@ -44,7 +54,19 @@ pub fn run() {
     ));
     let (ev_tx, ev_rx) = async_channel::unbounded::<AgentEvent>();
     let (key_tx, key_rx) = async_channel::unbounded::<Msg>();
+    let (ear_tx, ear_rx) = async_channel::unbounded::<EarEvent>();
+    let heard_tx = key_tx.clone();
+    let panel_msgs = key_tx.clone();
     let takeover = std::env::var_os("LETMEDIVE_NO_TAKEOVER").is_none();
+    // Like Skydive, the microphone is open from the start; ⌥D mutes it.
+    let mut listening = !matches!(
+        std::env::var("LETMEDIVE_VOICE").as_deref(),
+        Ok("0" | "off" | "false")
+    );
+    if listening {
+        ear::start(ear_tx.clone());
+    }
+    let http = reqwest::Client::new();
     let cmd = agent::spawn_controller(rt.handle(), ev_tx, takeover);
 
     gpui_platform::application().run(move |cx: &mut App| {
@@ -52,12 +74,14 @@ pub fn run() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        // ⌥Space opens the panel, ⌥Esc stops the agent, from any app.
+        // ⌥Space opens the panel, ⌥D mutes or opens the microphone, ⌥Esc
+        // stops the agent, from any app.
         let toggle = HotKey::new(Some(Modifiers::ALT), Code::Space);
+        let mic = HotKey::new(Some(Modifiers::ALT), Code::KeyD);
         let stop = HotKey::new(Some(Modifiers::ALT), Code::Escape);
         match GlobalHotKeyManager::new() {
             Ok(manager) => {
-                for hk in [toggle, stop] {
+                for hk in [toggle, mic, stop] {
                     if let Err(e) = manager.register(hk) {
                         log::warn!("hotkey {hk:?}: {e}");
                     }
@@ -73,6 +97,8 @@ pub fn run() {
                             *hint.lock().unwrap() = Some(pid);
                         }
                         let _ = key_tx.try_send(Msg::Toggle);
+                    } else if e.id == mic.id() {
+                        let _ = key_tx.try_send(Msg::Mic);
                     } else if e.id == stop.id() {
                         let _ = key_tx.try_send(Msg::Stop);
                     }
@@ -85,7 +111,7 @@ pub fn run() {
         let visible = display.visible_bounds();
         // Bottom center, just above the Dock, so it never covers address bars
         // and toolbars the agent needs to see.
-        let panel_size = size(px(panel::IDLE_SIZE.0 as f32), px(panel::IDLE_SIZE.1 as f32));
+        let panel_size = size(px(panel::SIZE.0 as f32), px(panel::SIZE.1 as f32));
         let panel_origin = point(
             visible.center().x - panel_size.width / 2.,
             visible.origin.y + visible.size.height - panel_size.height - px(14.),
@@ -130,7 +156,9 @@ pub fn run() {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Panel::new(panel_cmd, panel_hint, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| Panel::new(panel_cmd, panel_msgs, panel_hint, window, cx))
+            },
         );
 
         cx.spawn(async move |cx| {
@@ -149,13 +177,110 @@ pub fn run() {
             };
             focus_panel(cx)?;
 
-            let mut messages =
-                std::pin::pin!(futures_util::stream::select(ev_rx.map(Msg::Agent), key_rx));
+            let mut bubble: Option<gpui::WindowHandle<bubble::Bubble>> = None;
+            // Bubbles shown so far, so a timer only closes its own bubble.
+            let mut shown = 0u64;
+            // The current run showed a message, so its result needn't be.
+            let mut said = false;
+            let bubble_home = (
+                f64::from(panel_origin.x + panel_size.width / 2.),
+                f64::from(panel_origin.y) - 46.0,
+            );
+
+            let mut messages = std::pin::pin!(futures_util::stream::select(
+                ev_rx.map(Msg::Agent),
+                futures_util::stream::select(key_rx, ear_rx.map(Msg::Ear)),
+            ));
             while let Some(msg) = messages.next().await {
                 match msg {
                     Msg::Agent(event) => {
+                        if let AgentEvent::Timing { step, observe_ms, ttft_ms, model_ms, act_ms } = &event {
+                            log::info!(
+                                "step {step}: observe {observe_ms} ms, first token {ttft_ms:?} ms, model {model_ms} ms, act {act_ms} ms"
+                            );
+                        }
                         let _ = panel.update(cx, |p, window, cx| p.apply(&event, window, cx));
                         let _ = overlay.update(cx, |o, window, cx| o.apply(&event, window, cx));
+                        // A message to show: the agent's own, or the result
+                        // of a run that said nothing, just above the bar.
+                        let show = match &event {
+                            AgentEvent::Started { .. } => {
+                                said = false;
+                                close_bubble(cx, &mut bubble);
+                                None
+                            }
+                            AgentEvent::Bubble { x, y, text, light } => {
+                                said = true;
+                                Some((*x, *y, text.clone(), *light))
+                            }
+                            AgentEvent::Finished { ok, summary } if !said => Some((
+                                bubble_home.0,
+                                bubble_home.1,
+                                if *ok { summary.clone() } else { format!("⚠ {summary}") },
+                                true,
+                            )),
+                            _ => None,
+                        };
+                        if let Some((x, y, text, light)) = show {
+                            close_bubble(cx, &mut bubble);
+                            if let Some(task) = cx.update(|cx| bubble::open(cx, x, y, &text, light))
+                            {
+                                bubble = task.await.ok();
+                                if let Some(b) = bubble {
+                                    let _ = b.update(cx, |_, window, _| native::keep_visible(window));
+                                }
+                                shown += 1;
+                                let (tx, n) = (heard_tx.clone(), shown);
+                                rt.spawn(async move {
+                                    tokio::time::sleep(bubble::LIFETIME).await;
+                                    let _ = tx.send(Msg::Expire(n)).await;
+                                });
+                            }
+                        }
+                    }
+                    Msg::Dismiss => close_bubble(cx, &mut bubble),
+                    Msg::Expire(n) => {
+                        if n == shown {
+                            close_bubble(cx, &mut bubble);
+                        }
+                    }
+                    Msg::Ear(event) => {
+                        match &event {
+                            EarEvent::Engine { name } => log::info!("listening with {name}"),
+                            EarEvent::Note { msg } => log::info!("ear: {msg}"),
+                            EarEvent::Error { msg } => log::warn!("ear: {msg}"),
+                            EarEvent::Utterance { wav } => {
+                                log::info!("heard a phrase ({} KB), transcribing", wav.len() * 3 / 4 / 1024)
+                            }
+                            EarEvent::Final { text } => log::info!("heard: {text:?}"),
+                            _ => {}
+                        }
+                        if let EarEvent::Utterance { wav, .. } = &event {
+                            let (http, wav, tx) = (http.clone(), wav.clone(), heard_tx.clone());
+                            rt.spawn(async move {
+                                let text = match agent::load_config() {
+                                    Ok(cfg) => stt::transcribe(&http, &cfg, &wav).await,
+                                    Err(e) => Err(e),
+                                };
+                                let text = text
+                                    .inspect_err(|e| log::warn!("transcriber: {e:#}"))
+                                    .ok();
+                                let _ = tx.send(Msg::Heard(text)).await;
+                            });
+                        }
+                        let _ = panel.update(cx, |p, window, cx| p.ear(&event, window, cx));
+                    }
+                    Msg::Heard(text) => {
+                        log::info!("transcribed: {text:?}");
+                        let _ = panel.update(cx, |p, window, cx| p.heard(text, window, cx));
+                    }
+                    Msg::Mic => {
+                        listening = !listening;
+                        if listening {
+                            ear::start(ear_tx.clone());
+                        } else {
+                            ear::stop();
+                        }
                     }
                     Msg::Toggle => {
                         let _ = focus_panel(cx);
@@ -169,4 +294,10 @@ pub fn run() {
         })
         .detach_and_log_err(cx);
     });
+}
+
+fn close_bubble(cx: &mut gpui::AsyncApp, bubble: &mut Option<gpui::WindowHandle<bubble::Bubble>>) {
+    if let Some(b) = bubble.take() {
+        let _ = b.update(cx, |_, window, _| window.remove_window());
+    }
 }

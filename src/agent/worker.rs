@@ -290,6 +290,35 @@ impl State {
         )
     }
 
+    /// Mean brightness, 0 to 1, of the screen in a 200×60 point box around a
+    /// point, from the newest frame.
+    fn brightness_at(&self, (x, y): (f64, f64)) -> Option<f64> {
+        let frame = self.screen.as_ref()?.latest()?;
+        let d = self.display;
+        let sx = frame.width as f64 / d.w;
+        let sy = frame.height as f64 / d.h;
+        let (cx, cy) = ((x - d.x) * sx, (y - d.y) * sy);
+        let (hw, hh) = (100.0 * sx, 30.0 * sy);
+        let (x0, x1) = (
+            (cx - hw).max(0.0) as usize,
+            ((cx + hw) as usize).min(frame.width),
+        );
+        let (y0, y1) = (
+            (cy - hh).max(0.0) as usize,
+            ((cy + hh) as usize).min(frame.height),
+        );
+        let (mut sum, mut n) = (0.0, 0usize);
+        for row in (y0..y1).step_by(4) {
+            for col in (x0..x1).step_by(4) {
+                let i = row * frame.bytes_per_row + col * 4;
+                let px = &frame.bgra[i..i + 3];
+                sum += 0.0722 * px[0] as f64 + 0.7152 * px[1] as f64 + 0.2126 * px[2] as f64;
+                n += 1;
+            }
+        }
+        (n > 0).then(|| sum / n as f64 / 255.0)
+    }
+
     fn to_pt(&self, gx: f64, gy: f64) -> (f64, f64) {
         let d = self.display;
         (
@@ -575,6 +604,17 @@ impl State {
                     label,
                 });
                 Ok("highlighted it on screen".into())
+            }
+            Action::Say { text, at } => {
+                let (gx, gy) = at.unwrap_or((500.0, 400.0));
+                let (x, y) = self.to_pt(gx, gy);
+                self.emit(AgentEvent::Bubble {
+                    x,
+                    y,
+                    light: self.brightness_at((x, y)).is_none_or(|b| b > 0.5),
+                    text,
+                });
+                Ok("shown on screen".into())
             }
             Action::Done(_) => Ok("finished".into()),
         }

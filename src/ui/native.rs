@@ -2,7 +2,6 @@
 
 use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn with_ns_window(window: &gpui::Window, f: impl FnOnce(&NSWindow)) {
@@ -61,12 +60,6 @@ pub fn keep_visible(window: &gpui::Window) {
     });
 }
 
-/// While the agent works, clicks on the panel's area go to the app beneath it.
-#[allow(unused_unsafe)]
-pub fn set_click_through(window: &gpui::Window, on: bool) {
-    with_ns_window(window, |w| unsafe { w.setIgnoresMouseEvents(on) });
-}
-
 /// Give up keyboard focus without hiding, so the agent's keystrokes reach the
 /// app it works in. A non-activating panel otherwise stays key even while
 /// another app is frontmost.
@@ -78,17 +71,4 @@ pub fn resign_key(window: &gpui::Window) {
             w.orderFrontRegardless();
         }
     });
-}
-
-/// Resize keeping the bottom edge and horizontal center fixed (AppKit frames
-/// grow upward from their origin), animated.
-#[allow(unused_unsafe)]
-pub fn resize_bottom_center(w: &NSWindow, width: f64, height: f64) {
-    let f = w.frame();
-    let mid = f.origin.x + f.size.width / 2.0;
-    let frame = NSRect::new(
-        NSPoint::new(mid - width / 2.0, f.origin.y),
-        NSSize::new(width, height),
-    );
-    unsafe { w.setFrame_display_animate(frame, true, true) };
 }
