@@ -1,0 +1,227 @@
+//! One task from start to finish: look, ask the model, act, repeat.
+//!
+//! Each step streams the model's reply and hands every tool call to the worker
+//! the moment its arguments are complete, so the first click often lands
+//! before the model has finished writing the rest of its plan.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::oneshot;
+
+use super::llm::{self, StreamEvent, ToolCall};
+use super::tools::{self, Action};
+use super::worker::Worker;
+use super::{AgentEvent, Control};
+
+const MAX_STEPS: usize = 40;
+/// Observations older than this many steps shrink to their first two lines.
+const KEEP_FULL_OBSERVATIONS: usize = 3;
+
+const SYSTEM_PROMPT: &str = "You are Letmedive. You operate the person's Mac while they watch, turning what they ask for into actions, fast and accurately.
+
+Every turn you get a screenshot of the main display and an observation: the frontmost app and window, a numbered list of interactive elements with their centers, and visible text.
+
+Coordinates: every x and y you send or read is on a 0-1000 grid over the screenshot on both axes. (0,0) is the top-left corner and (1000,1000) the bottom-right. Never use pixels.
+
+How to work:
+- Click elements by id from the latest observation. Use x and y only for things missing from the list. Ids change every turn.
+- Batch every action whose target is already visible, in one turn: all the calculator keys for 12×7, or a click on a search field followed by type_text with submit. Look again only when the screen will change in a way you can't predict.
+- Use open_app to start or switch apps. To search the web, open the browser, press super+l, and type the query with submit set to true, so the person sees the search happen.
+- Keyboard shortcuts are often fastest; super is the Command key.
+- Don't ask the person questions; make a sensible choice. Before sending a message, buying, or deleting anything, stop and call done to say what is ready for them to confirm.
+- Keep any text you write to one short sentence; it is shown on screen.
+- When the task is done, call done with a one-sentence summary. If the person only asked a question, answer it in done.";
+
+enum Pending {
+    Waiting(oneshot::Receiver<Result<String, String>>),
+    Ready(Result<String, String>),
+}
+
+pub async fn run(
+    task: String,
+    worker: Arc<Worker>,
+    events: async_channel::Sender<AgentEvent>,
+    mut ctl: UnboundedReceiver<Control>,
+    hint_pid: Option<i32>,
+) {
+    let _ = events.try_send(AgentEvent::Started { task: task.clone() });
+    let result = drive(&task, &worker, &events, &mut ctl, hint_pid).await;
+    worker.end();
+    let (ok, summary) = match result {
+        Ok(summary) => (true, summary),
+        Err(e) => (false, format!("{e:#}")),
+    };
+    let _ = events.try_send(AgentEvent::Finished { ok, summary });
+}
+
+async fn drive(
+    task: &str,
+    worker: &Arc<Worker>,
+    events: &async_channel::Sender<AgentEvent>,
+    ctl: &mut UnboundedReceiver<Control>,
+    hint_pid: Option<i32>,
+) -> Result<String> {
+    let emit = |e: AgentEvent| {
+        let _ = events.try_send(e);
+    };
+    let cfg = super::load_config()?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()?;
+    worker.reset_stop();
+    emit(AgentEvent::Status("Starting".into()));
+    worker.begin(hint_pid).await?;
+
+    let tool_schema = tools::schema();
+    let mut messages = vec![
+        json!({ "role": "system", "content": SYSTEM_PROMPT }),
+        json!({ "role": "user", "content": format!("Task: {task}") }),
+    ];
+    let mut observations: Vec<usize> = Vec::new();
+    let mut steering: Vec<String> = Vec::new();
+
+    for step in 1..=MAX_STEPS {
+        while let Ok(c) = ctl.try_recv() {
+            match c {
+                Control::Steer(t) => steering.push(t),
+                Control::Stop(why) => bail!("Stopped: {why}."),
+            }
+        }
+        for t in steering.drain(..) {
+            messages.push(json!({ "role": "user", "content": format!("The person adds: {t}") }));
+        }
+
+        emit(AgentEvent::Status("Looking".into()));
+        let t_observe = Instant::now();
+        let obs = worker.observe().await?;
+        let observe_ms = t_observe.elapsed().as_millis();
+        log::info!(
+            "step {step}: {} · {} elements · settle {}ms · ax {}ms",
+            obs.app,
+            obs.elements,
+            obs.settle_ms,
+            obs.ax_ms
+        );
+        shrink_old_observations(&mut messages, &observations);
+        let mut content = vec![json!({ "type": "text", "text": obs.text })];
+        if let Some(jpeg) = &obs.jpeg {
+            let url = format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(jpeg)
+            );
+            content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+        }
+        observations.push(messages.len());
+        messages.push(json!({ "role": "user", "content": content }));
+
+        emit(AgentEvent::Status("Thinking".into()));
+        let mut pending: Vec<(ToolCall, Pending)> = Vec::new();
+        let mut done: Option<String> = None;
+        let mut first_action: Option<Instant> = None;
+        let t_model = Instant::now();
+        let completion = {
+            let on_event = |event: StreamEvent| match event {
+                StreamEvent::Text(t) => emit(AgentEvent::Say(t)),
+                StreamEvent::ToolCall(call) => {
+                    log::info!("  tool {} {}", call.name, call.arguments);
+                    let p = match tools::parse(&call.name, &call.arguments) {
+                        Ok(Action::Done(summary)) => {
+                            done = Some(summary);
+                            Pending::Ready(Ok("finished".into()))
+                        }
+                        Ok(action) => {
+                            first_action.get_or_insert_with(Instant::now);
+                            Pending::Waiting(worker.act(action))
+                        }
+                        Err(e) => Pending::Ready(Err(format!("{e:#}"))),
+                    };
+                    pending.push((call, p));
+                }
+            };
+            let stream = llm::stream_chat(&http, &cfg, &messages, &tool_schema, on_event);
+            tokio::pin!(stream);
+            loop {
+                tokio::select! {
+                    result = &mut stream => break result,
+                    c = ctl.recv() => match c {
+                        Some(Control::Steer(t)) => steering.push(t),
+                        Some(Control::Stop(why)) => { worker.stop(); bail!("Stopped: {why}."); }
+                        None => { worker.stop(); bail!("Stopped."); }
+                    },
+                }
+            }
+        }?;
+        let model_ms = t_model.elapsed().as_millis();
+
+        messages.push(completion.to_message());
+        for (call, p) in pending {
+            let result = match p {
+                Pending::Ready(r) => r,
+                Pending::Waiting(rx) => rx
+                    .await
+                    .unwrap_or_else(|_| Err("the worker stopped".into())),
+            };
+            let content = match result {
+                Ok(text) => text,
+                Err(e) => format!("error: {e}"),
+            };
+            messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
+        }
+        let act_ms = first_action.map_or(0, |t| t.elapsed().as_millis());
+        emit(AgentEvent::Timing {
+            step,
+            observe_ms,
+            ttft_ms: completion.ttft_ms,
+            model_ms,
+            act_ms,
+        });
+
+        if let Some(summary) = done {
+            return Ok(summary);
+        }
+        if completion.tool_calls.is_empty() {
+            let text = completion.text.trim();
+            if !text.is_empty() {
+                return Ok(text.to_string());
+            }
+            messages.push(
+                json!({ "role": "user", "content": "Continue with a tool call, or call done." }),
+            );
+        }
+    }
+    bail!("Stopped after {MAX_STEPS} steps without finishing.")
+}
+
+/// Keep only the newest screenshot, and shorten old observations, so long
+/// tasks stay fast and inside the context window.
+fn shrink_old_observations(messages: &mut [Value], observations: &[usize]) {
+    let n = observations.len();
+    for (k, &i) in observations.iter().enumerate() {
+        let age = n - k;
+        let msg = &mut messages[i];
+        let text = match &msg["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .first()
+                .and_then(|p| p["text"].as_str())
+                .unwrap_or_default()
+                .to_string(),
+            _ => continue,
+        };
+        msg["content"] = if age >= KEEP_FULL_OBSERVATIONS {
+            json!(format!(
+                "(earlier screen) {}",
+                text.lines().take(2).collect::<Vec<_>>().join(" ")
+            ))
+        } else if text.starts_with("(earlier screen)") || text.ends_with("[screenshot omitted]") {
+            json!(text)
+        } else {
+            json!(format!("{text}[screenshot omitted]"))
+        };
+    }
+}

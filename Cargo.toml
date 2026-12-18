@@ -1,0 +1,44 @@
+[package]
+name = "letmedive"
+version = "0.1.0"
+edition = "2024"
+description = "Type what you want; Letmedive does it on your Mac."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "letmedive"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+log = "0.4"
+env_logger = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+unicode-segmentation = "1.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "0.3", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "runtime_shaders"] }
+core-foundation = "0.10"
+core-graphics = { version = "0.25", features = ["highsierra"] }
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+raw-window-handle = "0.6"
+global-hotkey = "0.11"
+screencapturekit = "12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[profile.dev.package."*"]
+opt-level = 2

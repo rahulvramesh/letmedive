@@ -1,0 +1,173 @@
+//! The agent: the model client, the tools, the Mac worker that carries out
+//! actions, and the session loop that ties them together.
+
+pub mod llm;
+pub mod session;
+pub mod tools;
+pub mod worker;
+
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+pub use llm::LlmConfig;
+
+/// Everything the UI shows. Coordinates are global screen points.
+#[derive(Clone, Debug)]
+pub enum AgentEvent {
+    Started {
+        task: String,
+    },
+    Status(String),
+    /// Streamed text from the model, shown on screen.
+    Say(String),
+    Action {
+        label: String,
+    },
+    ActionResult {
+        ok: bool,
+        text: String,
+    },
+    Cursor {
+        x: f64,
+        y: f64,
+        ms: u64,
+    },
+    Click {
+        x: f64,
+        y: f64,
+    },
+    Point {
+        x: f64,
+        y: f64,
+        label: String,
+    },
+    Timing {
+        step: usize,
+        observe_ms: u128,
+        ttft_ms: Option<u128>,
+        model_ms: u128,
+        act_ms: u128,
+    },
+    Finished {
+        ok: bool,
+        summary: String,
+    },
+}
+
+/// Messages to a running session.
+pub enum Control {
+    /// The person typed more while it was working.
+    Steer(String),
+    Stop(String),
+}
+
+/// Messages from the UI.
+pub enum Command {
+    Submit { text: String, hint_pid: Option<i32> },
+    Stop,
+}
+
+pub const DEFAULT_BASE_URL: &str = "https://api.orcarouter.ai/v1";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+
+/// Reads the model settings. Environment variables win; apps opened from
+/// Finder get no shell environment, so `~/.config/letmedive/config.json`
+/// (`base_url`, `api_key`, `model`) and `~/.config/letmedive/api_key` work too.
+pub fn load_config() -> Result<LlmConfig> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let dir = std::env::var("HOME")
+        .map(|h| format!("{h}/.config/letmedive"))
+        .unwrap_or_default();
+    let file: Value = match std::fs::read_to_string(format!("{dir}/config.json")) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .with_context(|| format!("{dir}/config.json is not valid JSON"))?,
+        Err(_) => json!({}),
+    };
+    let from_file = |k: &str| {
+        file.get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_string)
+    };
+    let api_key = env("LETMEDIVE_API_KEY")
+        .or_else(|| env("ORCAROUTER_API_KEY"))
+        .or_else(|| from_file("api_key"))
+        .or_else(|| {
+            std::fs::read_to_string(format!("{dir}/api_key"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .with_context(|| {
+            format!("No API key. Set ORCAROUTER_API_KEY or put the key in {dir}/api_key")
+        })?;
+    let extra_body: Value = match env("LETMEDIVE_EXTRA_BODY") {
+        Some(raw) => serde_json::from_str(&raw).context("LETMEDIVE_EXTRA_BODY is not JSON")?,
+        // Thinking off: faster, and the model then answers on the 0-1000 grid.
+        None => file
+            .get("extra_body")
+            .cloned()
+            .unwrap_or_else(|| json!({ "thinking": { "type": "disabled" } })),
+    };
+    Ok(LlmConfig {
+        base_url: env("LETMEDIVE_BASE_URL")
+            .or_else(|| from_file("base_url"))
+            .unwrap_or_else(|| DEFAULT_BASE_URL.into()),
+        api_key,
+        model: env("LETMEDIVE_MODEL")
+            .or_else(|| from_file("model"))
+            .unwrap_or_else(|| DEFAULT_MODEL.into()),
+        extra_body,
+    })
+}
+
+/// Runs sessions one at a time. Text submitted while a session runs steers it;
+/// the person moving the mouse or pressing Esc twice stops it.
+pub fn spawn_controller(
+    rt: &tokio::runtime::Handle,
+    events: async_channel::Sender<AgentEvent>,
+    takeover: bool,
+) -> UnboundedSender<Command> {
+    let (tx, mut rx) = unbounded_channel::<Command>();
+    let worker = Arc::new(worker::Worker::spawn(events.clone()));
+    let (sig_tx, mut sig_rx) = unbounded_channel();
+    if takeover {
+        crate::mac::watch::start(sig_tx.clone());
+    }
+    rt.spawn(async move {
+        let _keep_open = sig_tx;
+        let mut active: Option<(UnboundedSender<Control>, tokio::task::JoinHandle<()>)> = None;
+        loop {
+            let running = active.as_ref().filter(|(_, h)| !h.is_finished()).map(|(c, _)| c.clone());
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    None => break,
+                    Some(Command::Submit { text, hint_pid }) => match running {
+                        Some(ctl) => { let _ = ctl.send(Control::Steer(text)); }
+                        None => {
+                            let (ctl_tx, ctl_rx) = unbounded_channel();
+                            let handle = tokio::spawn(session::run(text, worker.clone(), events.clone(), ctl_rx, hint_pid));
+                            active = Some((ctl_tx, handle));
+                        }
+                    },
+                    Some(Command::Stop) => if let Some(ctl) = running {
+                        worker.stop();
+                        let _ = ctl.send(Control::Stop("you stopped it".into()));
+                    },
+                },
+                Some(signal) = sig_rx.recv() => if let Some(ctl) = running {
+                    worker.stop();
+                    let why = match signal {
+                        crate::mac::watch::UserSignal::EscapeTwice => "you pressed Esc twice",
+                        crate::mac::watch::UserSignal::MouseTakeover => "you moved the mouse",
+                    };
+                    let _ = ctl.send(Control::Stop(why.into()));
+                },
+            }
+        }
+    });
+    tx
+}
