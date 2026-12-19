@@ -19,6 +19,7 @@ so its center is (310, 100). Rerun with `scripts/probe_coords.py`.
 | "x,y in screenshot pixel coordinates" | off | (779, 105), (389, 121) | mixed units; the second misses the button |
 | "x,y in screenshot pixel coordinates" | on | (351, 110) | pixels, inside the button |
 | "normalized 0–1000 on both axes" | off | (778, 494), (776, 492) | consistent; maps to (311, 99), dead center |
+| "normalized 0–1000 on both axes" | on | (777, 500), (781, 503), (777, 500) | consistent; 200–350 characters of reasoning, about 0.2 s slower (2026-12-19) |
 
 What Letmedive does with this:
 
@@ -33,9 +34,9 @@ What Letmedive does with this:
   elements to what it sees.
 - Clicking by element id is preferred; coordinates are the fallback for
   canvases, video, and anything missing from the accessibility tree.
-- Thinking stays off for speed. Thinking on answers in pixels and adds about
-  260 characters of reasoning per step, so if it is ever turned on, check the
-  convention again with the probe.
+- Thinking is off by default for speed. The settings window can turn it on;
+  with the 0–1000 tool description it stays on the grid, so the probe found
+  no reason to change the convention.
 
 ## Speed
 

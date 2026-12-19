@@ -51,21 +51,28 @@ pub fn make_overlay(w: &NSWindow) {
     }
 }
 
-/// The panel stays up while the agent works in other apps.
+/// The panel stays up while the agent works in other apps, on every
+/// Space, and where it is when macOS reveals the desktop.
 #[allow(unused_unsafe)]
 pub fn keep_visible(window: &gpui::Window) {
     with_ns_window(window, |w| unsafe {
         w.setHidesOnDeactivate(false);
         w.setHasShadow(false);
+        w.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
     });
 }
 
-/// Change a window's height, keeping its bottom edge where it is (AppKit
+/// Change a window's height, keeping its top edge where it is (AppKit
 /// frames start at the bottom left). Call outside GPUI updates of it.
 #[allow(unused_unsafe)]
 pub fn set_height(w: &NSWindow, height: f64) {
     unsafe {
         let mut frame = w.frame();
+        frame.origin.y += frame.size.height - height;
         frame.size.height = height;
         w.setFrame_display(frame, true);
     }

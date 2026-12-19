@@ -95,11 +95,82 @@ fn mouse(kind: CGEventType, at: (f64, f64), button: CGMouseButton) -> Result<CGE
         .map_err(|_| anyhow!("mouse event"))
 }
 
+/// Letmedive's own windows (the bar, bubbles, cards) let the agent's clicks
+/// through to the app below. The agent never sees them, since screenshots
+/// leave them out, so a click it aims at a toolbar under the bar must land
+/// on the toolbar. Quartz events go to whichever window is on top, so each
+/// borrowed click makes those windows ignore the mouse for its duration.
+pub mod pass_through {
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSApplication, NSWindow};
+
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_sync_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+        fn pthread_main_np() -> i32;
+    }
+
+    /// Only the app has windows and a main run loop to run on; the
+    /// terminal modes block the main thread.
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+
+    thread_local! {
+        static HELD: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn enable() {
+        ENABLED.store(true, Ordering::Relaxed);
+    }
+
+    extern "C" fn hold(_: *mut c_void) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        HELD.with_borrow_mut(|held| {
+            for w in app.windows().iter() {
+                if w.isVisible() && !w.ignoresMouseEvents() {
+                    w.setIgnoresMouseEvents(true);
+                    held.push(w);
+                }
+            }
+        });
+    }
+
+    extern "C" fn release(_: *mut c_void) {
+        HELD.with_borrow_mut(|held| {
+            for w in held.drain(..) {
+                w.setIgnoresMouseEvents(false);
+            }
+        });
+    }
+
+    /// `true` before the agent's pointer events, `false` after them.
+    pub fn set(on: bool) {
+        if !ENABLED.load(Ordering::Relaxed) || unsafe { pthread_main_np() } != 0 {
+            return;
+        }
+        let work = if on { hold } else { release };
+        unsafe { dispatch_sync_f(&raw const _dispatch_main_q, std::ptr::null_mut(), work) };
+    }
+}
+
 /// Run `f` with the real pointer at `at`, then return the pointer to the person.
 fn with_pointer_at<T>(at: (f64, f64), f: impl FnOnce() -> Result<T>) -> Result<T> {
     let home = cursor_location();
     mark_busy(400);
-    post(mouse(CGEventType::MouseMoved, at, CGMouseButton::Left)?);
+    let moved = mouse(CGEventType::MouseMoved, at, CGMouseButton::Left)?;
+    pass_through::set(true);
+    post(moved);
     let result = f();
     sleep(Duration::from_millis(20));
     if let Some((x, y)) = home {
@@ -108,6 +179,7 @@ fn with_pointer_at<T>(at: (f64, f64), f: impl FnOnce() -> Result<T>) -> Result<T
         let _ = CGDisplay::associate_mouse_and_mouse_cursor_position(true);
     }
     mark_busy(150);
+    pass_through::set(false);
     result
 }
 

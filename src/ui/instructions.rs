@@ -1,8 +1,9 @@
-//! The settings card above the command bar, opened by its sliders button:
-//! how fast the agent moves, and the custom instructions the person told
-//! Letmedive to always follow ("Use Apple Mail for email"), one row each
-//! with a × to remove it and a field to add one. The agent saves the same
-//! settings when the person states a preference out loud.
+//! The settings card below the command bar, opened by its sliders button:
+//! which model it uses (a row that opens the settings window), how fast the
+//! agent moves, and the custom instructions the person told Letmedive to
+//! always follow ("Use Apple Mail for email"), one row each with a × to
+//! remove it and a field to add one. The agent saves the same settings when
+//! the person states a preference out loud.
 
 use gpui::{
     App, Context, Entity, Focusable as _, SharedString, Subscription, Task, Window, WindowHandle,
@@ -17,6 +18,8 @@ use crate::agent::settings::{self, Speed};
 /// As wide as the command bar.
 pub const WIDTH: f32 = 360.0;
 const HEADER: f32 = 40.0;
+/// The model row, which opens the settings window.
+const MODEL: f32 = 36.0;
 /// The speed steps: a label, the steps, and what the chosen one does.
 const SPEED: f32 = 72.0;
 const LABEL: f32 = 24.0;
@@ -48,7 +51,7 @@ pub struct Instructions {
 
 /// The card's height for this many instructions, margin included.
 pub fn height(count: usize) -> f32 {
-    16.0 + HEADER + SPEED + LABEL + ROW * count.clamp(1, MAX_ROWS) as f32 + FIELD
+    16.0 + HEADER + MODEL + SPEED + LABEL + ROW * count.clamp(1, MAX_ROWS) as f32 + FIELD
 }
 
 fn saved() -> Vec<String> {
@@ -60,18 +63,18 @@ fn saved() -> Vec<String> {
         .collect()
 }
 
-/// Opens the card centered horizontally on `x`, its bottom edge at `bottom`.
+/// Opens the card centered horizontally on `x`, its top edge at `top`.
 pub fn open(
     cx: &mut App,
     x: f64,
-    bottom: f64,
+    top: f64,
     msgs: async_channel::Sender<Msg>,
 ) -> Option<Task<anyhow::Result<WindowHandle<Instructions>>>> {
     let items = saved();
     let h = height(items.len());
     popup(
         cx,
-        (px(x as f32 - WIDTH / 2.), px(bottom as f32 - h)),
+        (px(x as f32 - WIDTH / 2.), px(top as f32)),
         (px(WIDTH), px(h)),
         move |window, cx| {
             cx.new(|cx| {
@@ -175,6 +178,47 @@ impl Instructions {
                     .text_color(hsla(0., 0., 1., 0.5))
                     .child(what),
             )
+    }
+
+    /// The provider and model in use; a click opens the settings window.
+    fn model(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let choice = crate::agent::providers::load();
+        let name = crate::agent::providers::provider(&choice.provider).name;
+        let model = choice.model.rsplit('/').next().unwrap_or("").to_string();
+        let value = if model.is_empty() {
+            "Choose a model".to_string()
+        } else {
+            format!("{name} · {model}")
+        };
+        div()
+            .id("model")
+            .h(px(MODEL - 6.))
+            .mb(px(6.))
+            .flex_none()
+            .px(px(10.))
+            .gap_2()
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .bg(rgba(0xffffff0d))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgba(0xffffff17)))
+            .on_click(cx.listener(|this, _, _, _| {
+                let _ = this
+                    .msgs
+                    .try_send(Msg::Settings(super::settings::Page::Model));
+            }))
+            .child(div().text_color(hsla(0., 0., 1., 0.55)).child("Model"))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_color(hsla(0., 0., 1., 0.9))
+                    .child(SharedString::from(value)),
+            )
+            .child(div().text_color(hsla(0., 0., 1., 0.4)).child("›"))
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -342,6 +386,7 @@ impl Render for Instructions {
                 .shadow_lg()
                 .text_size(px(13.))
                 .child(header)
+                .child(self.model(cx))
                 .child(self.speed(cx))
                 .child(label("Custom instructions"))
                 .child(div().flex_1().child(list))

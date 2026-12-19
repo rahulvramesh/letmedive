@@ -8,6 +8,7 @@ mod native;
 mod overlay;
 mod panel;
 mod review;
+mod settings;
 pub mod text_input;
 
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ use gpui::{
 use crate::agent::{self, AgentEvent, Command, stt};
 use crate::mac::ax;
 use crate::mac::ear::{self, EarEvent};
+use crate::mac::permissions::{self, Permission, Status};
 use overlay::Overlay;
 use panel::Panel;
 
@@ -52,6 +54,10 @@ pub(crate) enum Msg {
     Instructions,
     /// The card now lists this many instructions.
     InstructionsResized(usize),
+    /// Open the settings window at this page, or bring it forward.
+    Settings(settings::Page),
+    /// The person just allowed the microphone.
+    MicAllowed,
 }
 
 /// Which transcription a [`Msg::Heard`] is: phrase number, whether it is
@@ -90,15 +96,22 @@ pub fn run() {
     let heard_tx = key_tx.clone();
     let panel_msgs = key_tx.clone();
     let takeover = std::env::var_os("LETMEDIVE_NO_TAKEOVER").is_none();
-    // Ask for every permission up front, so no prompt lands mid-task. The
-    // microphone prompt comes from starting the ear below.
-    ax::is_trusted(true);
-    crate::mac::screen::request_access();
+    // Permissions: rather than three macOS prompts at once, the settings
+    // window opens at its Permissions page while anything required is
+    // missing, or the microphone was never asked about. It asks for each
+    // with a click and notices the moment one is turned on.
+    permissions::remember_launch_state();
+    crate::mac::input::pass_through::enable();
+    let mic = Permission::Microphone.status();
+    let onboard = !permissions::ready() || mic == Status::NotAsked;
     // Like Skydive, the microphone is open from the start; ⌥D mutes it.
-    let mut listening = !matches!(
+    // Before the person allows it, starting it would raise macOS's prompt
+    // over the settings window; it starts once they allow it there.
+    let wants_voice = !matches!(
         std::env::var("LETMEDIVE_VOICE").as_deref(),
         Ok("0" | "off" | "false")
     );
+    let mut listening = wants_voice && mic == Status::Granted;
     if listening {
         ear::start(ear_tx.clone());
     }
@@ -145,12 +158,14 @@ pub fn run() {
 
         let display = cx.primary_display().expect("a display");
         let visible = display.visible_bounds();
-        // Bottom center, just above the Dock, so it never covers address bars
-        // and toolbars the agent needs to see.
+        // Top center, just under the menu bar, like Skydive. The agent
+        // still reaches toolbars under it: screenshots leave Letmedive's
+        // windows out, and its clicks pass through them (see
+        // `mac::input::pass_through`).
         let panel_size = size(px(panel::SIZE.0 as f32), px(panel::SIZE.1 as f32));
         let panel_origin = point(
             visible.center().x - panel_size.width / 2.,
-            visible.origin.y + visible.size.height - panel_size.height - px(14.),
+            visible.origin.y + px(4.),
         );
 
         let overlay_window = cx.open_window(
@@ -218,12 +233,16 @@ pub fn run() {
             let mut shown = 0u64;
             // The current run showed a message, so its result needn't be.
             let mut said = false;
-            // Just above the bar: where results, the review card, and the
-            // settings card sit, centered, with their bottom edge here.
+            // Just below the bar: where results, the review card, and the
+            // settings card sit, centered, with their top edge here.
             let bubble_home = (
                 f64::from(panel_origin.x + panel_size.width / 2.),
-                f64::from(panel_origin.y) + 4.0,
+                f64::from(panel_origin.y + panel_size.height) - 4.0,
             );
+            let mut settings_window: Option<gpui::WindowHandle<settings::Settings>> = None;
+            if onboard {
+                let _ = heard_tx.try_send(Msg::Settings(settings::Page::Permissions));
+            }
             let mut review: Option<gpui::WindowHandle<review::Review>> = None;
             let mut card: Option<gpui::WindowHandle<instructions::Instructions>> = None;
             let mut closers: Vec<CloseButton> = Vec::new();
@@ -455,6 +474,25 @@ pub fn run() {
                         let ns = card.and_then(|c| c.update(cx, |_, w, _| native::ns_window(w)).ok().flatten());
                         if let Some(ns) = ns {
                             native::set_height(&ns, f64::from(instructions::height(count)));
+                        }
+                    }
+                    Msg::Settings(page) => {
+                        // The card would sit over the window's spot; it has a link here.
+                        close_window(cx, &mut card);
+                        let shown = settings_window.is_some_and(|w| {
+                            w.update(cx, |s, window, cx| s.show(page, window, cx)).is_ok()
+                        });
+                        if !shown {
+                            let msgs = heard_tx.clone();
+                            let task = cx.update(|cx| settings::open(cx, page, rt.handle().clone(), msgs));
+                            settings_window = task.await.ok();
+                        }
+                        cx.update(|cx| cx.activate(true));
+                    }
+                    Msg::MicAllowed => {
+                        if wants_voice && !listening {
+                            listening = true;
+                            ear::start(ear_tx.clone());
                         }
                     }
                     Msg::Toggle => {

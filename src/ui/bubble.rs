@@ -1,5 +1,5 @@
 //! A message from the agent, written on the screen where the model chose,
-//! or a task's result as a small caption just above the command bar. It sits in its own small window so its close button can be
+//! or a task's result as a small caption just below the command bar. It sits in its own small window so its close button can be
 //! clicked through the click-through overlay. Dark on bright screens, light
 //! on dark ones, or in the colors the person asked for. It goes away on the
 //! next command, after a while, or with ×.
@@ -63,8 +63,8 @@ pub fn popup<V: 'static + Render>(
 }
 
 /// Opens a bubble centered on (x, y) in global screen points, kept on
-/// screen. A `caption` is a task's result, shown small above the bar with
-/// (x, y) as the middle of its bottom edge.
+/// screen. A `caption` is a task's result, shown small below the bar with
+/// (x, y) as the middle of its top edge.
 #[allow(clippy::too_many_arguments)]
 pub fn open(
     cx: &mut App,
@@ -91,8 +91,8 @@ pub fn open(
     let left = (px(x as f32) - w / 2.)
         .max(screen.origin.x + px(8.))
         .min(screen.origin.x + screen.size.width - w - px(8.));
-    // A caption sits on the bar, so (x, y) is its bottom edge.
-    let top = (px(y as f32) - if caption { h } else { h / 2. })
+    // A caption hangs from the bar, so (x, y) is its top edge.
+    let top = (px(y as f32) - if caption { px(0.) } else { h / 2. })
         .max(screen.origin.y + px(30.))
         .min(screen.origin.y + screen.size.height - h - px(8.));
     let bubble = Bubble {

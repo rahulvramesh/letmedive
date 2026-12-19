@@ -1,4 +1,4 @@
-//! The pause before something is sent, bought, or deleted: a card above the
+//! The pause before something is sent, bought, or deleted: a card below the
 //! command bar says what is about to happen, a bar runs down the seconds,
 //! and Cancel stops the task while "Do it now" skips the wait.
 
@@ -22,11 +22,11 @@ pub struct Review {
 /// As wide as the command bar.
 const SIZE: (f32, f32) = (360.0, 68.0);
 
-/// Opens the card centered horizontally on `x`, its bottom edge at `bottom`.
+/// Opens the card centered horizontally on `x`, its top edge at `top`.
 pub fn open(
     cx: &mut App,
     x: f64,
-    bottom: f64,
+    top: f64,
     action: &str,
     seconds: f64,
     msgs: async_channel::Sender<Msg>,
@@ -39,7 +39,7 @@ pub fn open(
     };
     popup(
         cx,
-        (px(x as f32 - SIZE.0 / 2.), px(bottom as f32 - SIZE.1)),
+        (px(x as f32 - SIZE.0 / 2.), px(top as f32)),
         (px(SIZE.0), px(SIZE.1)),
         move |_, cx| cx.new(|_| review),
     )

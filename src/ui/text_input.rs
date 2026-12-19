@@ -96,6 +96,18 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn text(&self) -> SharedString {
+        self.content.clone()
+    }
+
+    /// Replaces the text, with the cursor at its end.
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.marked_range = None;
+        cx.notify();
+    }
+
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.content.trim().to_string();
         if text.is_empty() {

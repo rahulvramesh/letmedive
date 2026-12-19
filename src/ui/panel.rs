@@ -1,4 +1,4 @@
-//! The command bar: one frosted pill at the bottom of the screen with a mic
+//! The command bar: one frosted pill at the top of the screen with a mic
 //! on the right. It never changes size. Idle it is the input; while the
 //! agent works it shows the current step and a stop button; while you talk
 //! it shows your words and the mic becomes a live waveform. Results and

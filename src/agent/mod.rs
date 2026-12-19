@@ -2,6 +2,7 @@
 //! actions, and the session loop that ties them together.
 
 pub mod llm;
+pub mod providers;
 pub mod session;
 pub mod settings;
 pub mod stt;
@@ -177,9 +178,13 @@ pub fn load_config() -> Result<LlmConfig> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         })
-        .with_context(|| {
-            format!("No API key. Set ORCAROUTER_API_KEY or put the key in {dir}/api_key")
-        })?;
+        // A model running on this Mac, such as through Ollama, needs no key.
+        .or_else(|| {
+            let local = ["http://localhost", "http://127.0.0.1"];
+            let base = from_file("base_url").unwrap_or_default();
+            local.iter().any(|l| base.starts_with(l)).then(String::new)
+        })
+        .with_context(|| format!("No API key. Add one in Settings, or put it in {dir}/api_key"))?;
     let extra_body: Value = match env("LETMEDIVE_EXTRA_BODY") {
         Some(raw) => serde_json::from_str(&raw).context("LETMEDIVE_EXTRA_BODY is not JSON")?,
         // Thinking off: faster, and the model then answers on the 0-1000 grid.

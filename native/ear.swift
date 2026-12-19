@@ -34,6 +34,18 @@ public func ear_start(_ options: UnsafePointer<CChar>?, _ callback: EarCallback)
 }
 
 /// Stops listening; the last words still arrive, then `stopped`.
+// Microphone permission, for the settings window: AVAuthorizationStatus as
+// a number (0 not asked, 1 restricted, 2 denied, 3 allowed), and asking.
+@_cdecl("ear_mic_status")
+public func earMicStatus() -> Int32 {
+    Int32(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)
+}
+
+@_cdecl("ear_mic_request")
+public func earMicRequest() {
+    AVCaptureDevice.requestAccess(for: .audio) { _ in }
+}
+
 @_cdecl("ear_stop")
 public func ear_stop() {
     lock.lock()

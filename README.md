@@ -16,11 +16,13 @@ DeepSeek trained for computer use.
 
 | ![The compact command bar](docs/images/bar.png) | ![A reply in a bubble above the bar](docs/images/bubble.png) |
 |---|---|
-| The bar stays small at the bottom of the screen and listens as you talk. | Replies appear in a bubble with a ×, colored to stand out from what's behind it. |
+| The bar stays small at the top of the screen, like Skydive's, and listens as you talk. | Replies appear in a bubble with a ×, colored to stand out from what's behind it. |
 | ![An arrow and a sticky note drawn on a web page](docs/images/drawing.png) | ![The review card counting down before a send](docs/images/review.png) |
 | Ask where something is and it draws on the screen. | Before it sends or deletes anything, you get a few seconds to cancel. |
 
-<p align="center"><img src="docs/images/settings.png" alt="Settings: speed and custom instructions" width="440"></p>
+| ![Settings window: provider, model, and thinking](docs/images/settings-model.png) | ![Settings window: permissions with live status](docs/images/settings-permissions.png) |
+|---|---|
+| Pick a provider and model, and how much it thinks. | Each permission shows whether it's on, with a button to turn it on. |
 
 ## Install
 
@@ -38,15 +40,13 @@ a vision model. Live on-device speech recognition needs macOS 26.
    xattr -dr com.apple.quarantine /Applications/Letmedive.app
    ```
 
-4. Save your key, then open the app:
-
-   ```sh
-   mkdir -p ~/.config/letmedive
-   printf %s "$ORCAROUTER_API_KEY" > ~/.config/letmedive/api_key
-   open /Applications/Letmedive.app
-   ```
-
-5. Allow Microphone, Screen Recording, and Accessibility when macOS asks.
+4. Open the app. Its settings window opens on the **Permissions** page.
+   Click **Allow…** next to Accessibility and Screen Recording, turn
+   Letmedive on in the System Settings list that opens, and the page
+   updates by itself. Microphone and Input Monitoring are optional.
+5. On the **Model** page, pick a provider, paste your API key, and choose a
+   model from the list. You can come back to it from the sliders button in
+   the bar.
 
 ## How it works
 
@@ -82,14 +82,14 @@ a vision model. Live on-device speech recognition needs macOS 26.
    looks, and a ripple and spark burst on each click. When it has something
    to tell you, it writes it in a bubble at a spot it picks, dark on
    bright screens and light on dark ones. A task's result shows as a small
-   caption just above the bar, as wide as the bar. Either closes on your
+   caption just below the bar, as wide as the bar. Either closes on your
    next request, after 12 s, or with its ×.
 7. **It can show instead of doing.** Ask where something is and it draws on
    the screen: a hand-drawn circle, arrow, box, or underline with a label,
    or a yellow sticky note. The cursor traces each stroke. Drawings stay
    until you ask it to clear them, or until you hover one and click its ×.
 8. **It checks before anything you can't take back.** Before it sends,
-   posts, buys, pays, or permanently deletes, a card above the bar names the
+   posts, buys, pays, or permanently deletes, a card below the bar names the
    action and counts down a few seconds. Cancel stops the task; "Do it now"
    skips the wait. Clicking a button labelled Send, Buy, Delete Permanently,
    and similar forces the card even if the model forgot to ask.
@@ -150,11 +150,22 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
   stay small.
 - **⌥D** or the mic button mutes or opens the microphone.
 - **Esc Esc** or **⌥Esc** stops it. Moving the mouse or typing pauses it.
-- The **sliders** button in the bar opens Settings: how fast it moves
-  (Deliberate, Balanced, or Fast; a change applies at once, even mid-task)
-  and your custom instructions, such as "Use Apple Mail for email", one per
-  row, with × to remove one and a field to add one. Letmedive follows them
-  in every task.
+- The **sliders** button in the bar opens a small card: the model in use,
+  how fast it moves (Deliberate, Balanced, or Fast; a change applies at
+  once, even mid-task), and your custom instructions, such as "Use Apple
+  Mail for email", one per row, with × to remove one and a field to add
+  one. Letmedive follows them in every task.
+- Click the **Model** row in that card to open the settings window. Its
+  Model page connects to OrcaRouter, OpenAI, OpenRouter, DeepSeek, Gemini,
+  Ollama, or any OpenAI-compatible address, lists that provider's models
+  with search, and sets thinking: Off, Low, Medium, or High, or Off and On
+  for DeepSeek models. Letmedive keeps each provider's key and model, so
+  switching back restores them. The next request uses the change.
+- Its **Permissions** page shows which macOS permissions are on and asks
+  for the rest. It opens by itself at launch while one is missing.
+- The bar sits at the top of the screen over other apps' toolbars. The
+  agent never sees it, since screenshots leave Letmedive's windows out,
+  and its clicks pass through the bar to the app underneath.
 - Say things like "move slower from now on", "always use Chrome", or "show
   your messages in blue" to change its settings; spoken instructions show
   up in the same list.
@@ -166,7 +177,9 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
 ### Settings
 
 Environment variables take precedence over `~/.config/letmedive/config.json`
-(keys `base_url`, `api_key`, `model`, `extra_body`, `stt_model`).
+(keys `base_url`, `api_key`, `model`, `extra_body`, `stt_model`). The settings
+window writes the same keys, plus `provider`, `thinking`, and each
+provider's key and model.
 
 | Variable | Default |
 |---|---|
@@ -208,10 +221,11 @@ creates for that build, so macOS asks for permissions again after an update.
 | `src/agent/tools.rs` | The tool schema the model sees, and parsing its calls |
 | `src/agent/worker.rs` | The one thread that touches the Mac: observations, actions, pausing, and review |
 | `src/agent/settings.rs` | Personal settings the agent can change |
+| `src/agent/providers.rs` | The providers the settings window offers, and each one's thinking field |
 | `src/agent/stt.rs` | The cloud transcriber for when on-device speech isn't available |
-| `src/mac/` | Accessibility, ScreenCaptureKit, synthetic input, microphone, takeover watcher |
+| `src/mac/` | Accessibility, ScreenCaptureKit, synthetic input, microphone, permissions, takeover watcher |
 | `native/ear.swift` | Microphone capture, Apple speech recognition, and phrase detection |
-| `src/ui/` | GPUI command bar, overlay, drawings, message bubbles, review card, and AppKit tweaks |
+| `src/ui/` | GPUI command bar, overlay, drawings, message bubbles, review card, settings card and window, and AppKit tweaks |
 | `scripts/bundle.sh` | Builds and signs `Letmedive.app` |
 | `.github/workflows/release.yml` | Builds the release zip when a GitHub release is published |
 
