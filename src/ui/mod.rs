@@ -48,7 +48,7 @@ pub(crate) enum Msg {
     Erase(usize),
     /// Time to check whether the pointer is over a drawing.
     Hover,
-    /// Open or close the custom instructions card.
+    /// Open or close the settings card (speed and custom instructions).
     Instructions,
     /// The card now lists this many instructions.
     InstructionsResized(usize),

@@ -17,30 +17,14 @@ use super::native;
 use super::text_input::{Submitted, TextInput};
 use super::{Heard, Msg};
 use crate::agent::llm::truncate;
-use crate::agent::settings::{self, Speed};
+use crate::agent::settings;
 use crate::agent::{AgentEvent, Command};
 use crate::mac::ear::EarEvent;
 
 /// The window, including an 8 pt margin around the pill for its shadow.
-pub const SIZE: (f64, f64) = (600.0, 68.0);
-
-const SPEEDS: [(Speed, &str, &str); 3] = [
-    (
-        Speed::Deliberate,
-        "›",
-        "Deliberate: slow moves, 6 s to cancel a send",
-    ),
-    (
-        Speed::Balanced,
-        "››",
-        "Balanced: normal pace, 4 s to cancel a send",
-    ),
-    (
-        Speed::Fast,
-        "›››",
-        "Fast: quickest moves, 3 s to cancel a send",
-    ),
-];
+/// Compact like Skydive's: about seven times as wide as it is tall, with
+/// only the words, a settings button, and the mic.
+pub const SIZE: (f64, f64) = (360.0, 60.0);
 
 const PLACEHOLDER: &str = "Control computer";
 const PLACEHOLDER_LISTENING: &str = "Talk or type";
@@ -73,8 +57,6 @@ pub struct Panel {
     so_far: String,
     /// Bumped by each of Apple's partial results, so only a pause sends one.
     partial_gen: u64,
-    /// What the control under the pointer does, shown in the bar.
-    hover_note: Option<SharedString>,
     cmd: UnboundedSender<Command>,
     msgs: async_channel::Sender<Msg>,
     hint: Arc<Mutex<Option<i32>>>,
@@ -113,7 +95,6 @@ impl Panel {
             newest: None,
             so_far: String::new(),
             partial_gen: 0,
-            hover_note: None,
             cmd,
             msgs,
             hint,
@@ -316,7 +297,7 @@ impl Panel {
         let level = self.level;
         let bars = (0..5).map(move |k| {
             div()
-                .w(px(3.))
+                .w(px(2.5))
                 .rounded_full()
                 .bg(accent(1.0))
                 .with_animation(
@@ -325,13 +306,13 @@ impl Panel {
                     move |d, t| {
                         let wobble = 0.5 + 0.5 * (t * std::f32::consts::TAU).sin();
                         let shape = [0.55, 0.85, 1.0, 0.8, 0.6][k];
-                        d.h(px(3. + 15. * shape * level * (0.6 + 0.4 * wobble)))
+                        d.h(px(3. + 12. * shape * level * (0.6 + 0.4 * wobble)))
                     },
                 )
         });
         div()
-            .w(px(25.))
-            .h(px(20.))
+            .w(px(21.))
+            .h(px(16.))
             .flex()
             .items_center()
             .justify_between()
@@ -381,7 +362,7 @@ impl Panel {
             );
         div()
             .id("mic")
-            .size(px(36.))
+            .size(px(30.))
             .flex_none()
             .flex()
             .items_center()
@@ -401,106 +382,60 @@ impl Panel {
             })
     }
 
-    /// Shows what a hovered control does in place of the bar's text, and
-    /// clears it when the pointer leaves that control.
-    fn note(&mut self, hovered: bool, text: &'static str, cx: &mut Context<Self>) {
-        if hovered {
-            self.hover_note = Some(text.into());
-        } else if self.hover_note.as_deref() == Some(text) {
-            self.hover_note = None;
-        }
-        cx.notify();
-    }
-
-    /// Opens the custom instructions card: a list glyph of three lines.
-    fn instructions_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Opens the settings card (speed and custom instructions): a glyph of
+    /// two sliders.
+    fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let color = hsla(0., 0., 1., 0.72);
-        let lines = [16., 16., 10.].map(|w| div().w(px(w)).h(px(2.)).rounded_full().bg(color));
+        let slider = |knob: f32| {
+            div()
+                .w(px(14.))
+                .h(px(6.))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.25))
+                        .w_full()
+                        .h(px(1.5))
+                        .rounded_full()
+                        .bg(color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(knob))
+                        .top_0()
+                        .size(px(6.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(color)
+                        .bg(rgba(0x262628ff)),
+                )
+        };
         div()
-            .id("instructions")
-            .size(px(36.))
+            .id("settings")
+            .size(px(30.))
             .flex_none()
             .flex()
             .flex_col()
-            // Lines flush left, so the short last one reads as a list.
-            .items_start()
-            .pl(px(10.))
+            .items_center()
             .justify_center()
-            .gap(px(3.5))
+            .gap(px(3.))
             .rounded_full()
             .cursor_pointer()
             .hover(|d| d.bg(rgba(0xffffff14)))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.note(
-                    *hovered,
-                    "Custom instructions: what Letmedive always does",
-                    cx,
-                )
-            }))
             .on_click(cx.listener(|this, _, _, _| {
                 let _ = this.msgs.try_send(Msg::Instructions);
             }))
-            .children(lines)
-    }
-
-    /// Three steps, one to three chevrons, for how fast the agent moves.
-    /// Clicking saves the setting; the agent reads it on every move, so it
-    /// applies mid-task too. A voice request changes the same setting.
-    fn speed_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = settings::speed();
-        let steps = SPEEDS.iter().enumerate().map(|(k, &(speed, glyph, _))| {
-            let on = speed == current;
-            div()
-                .id(("speed", k))
-                .h_full()
-                .px(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .text_size(px(15.))
-                .font_weight(gpui::FontWeight::BOLD)
-                .map(|d| {
-                    if on {
-                        d.bg(accent(0.24)).text_color(accent(1.0))
-                    } else {
-                        d.text_color(hsla(0., 0., 1., 0.42))
-                            .hover(|d| d.bg(rgba(0xffffff14)).text_color(hsla(0., 0., 1., 0.8)))
-                    }
-                })
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.note(*hovered, SPEEDS[k].2, cx)
-                }))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    let mut saved = settings::load();
-                    saved.action_speed = speed;
-                    if let Err(e) = settings::save(&saved) {
-                        log::warn!("saving speed: {e:#}");
-                    }
-                    // Reaching for the switch isn't taking over.
-                    crate::mac::watch::forget_person();
-                    cx.notify();
-                }))
-                .child(glyph)
-        });
-        div()
-            .id("speed-switch")
-            .flex_none()
-            .h(px(28.))
-            .p(px(2.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .bg(rgba(0xffffff0d))
-            .children(steps)
+            .child(slider(2.))
+            .child(slider(7.))
     }
 
     /// The white stop button shown while the agent works.
     fn stop(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("stop")
-            .size(px(36.))
+            .size(px(30.))
             .flex_none()
             .flex()
             .items_center()
@@ -514,8 +449,8 @@ impl Panel {
             }))
             .child(
                 div()
-                    .size(px(12.))
-                    .rounded(px(3.))
+                    .size(px(10.))
+                    .rounded(px(2.5))
                     .bg(hsla(0., 0., 0.08, 1.)),
             )
     }
@@ -531,9 +466,7 @@ impl Render for Panel {
                 .text_color(color)
                 .child(text)
         };
-        let content = if let Some(note) = self.hover_note.clone() {
-            line(note, accent(1.0)).into_any_element()
-        } else if !self.heard.is_empty() {
+        let content = if !self.heard.is_empty() {
             line(self.heard.clone(), accent(1.0)).into_any_element()
         } else if self.running && !self.steering {
             line(self.current.clone(), hsla(0., 0., 1., 0.9)).into_any_element()
@@ -541,15 +474,15 @@ impl Render for Panel {
             div()
                 .flex_1()
                 .overflow_hidden()
-                .text_size(px(20.))
+                .text_size(px(15.))
                 .child(self.input.clone())
                 .into_any_element()
         };
         let pill = div()
             .size_full()
-            .pl(px(22.))
-            .pr(px(10.))
-            .gap_1()
+            .pl(px(18.))
+            .pr(px(7.))
+            .gap(px(2.))
             .flex()
             .items_center()
             .rounded_full()
@@ -561,10 +494,9 @@ impl Render for Panel {
                 hsla(0., 0., 1., 0.16)
             })
             .shadow_lg()
-            .text_size(px(17.))
+            .text_size(px(15.))
             .child(content)
-            .child(self.instructions_button(cx))
-            .child(self.speed_switch(cx))
+            .child(self.settings_button(cx))
             .child(self.mic(cx))
             .when(self.running, |d| d.child(self.stop(cx)));
         div().size_full().p(px(8.)).child(pill)

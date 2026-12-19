@@ -19,7 +19,8 @@ pub struct Review {
     msgs: async_channel::Sender<Msg>,
 }
 
-const SIZE: (f32, f32) = (560.0, 84.0);
+/// As wide as the command bar.
+const SIZE: (f32, f32) = (360.0, 68.0);
 
 /// Opens the card centered horizontally on `x`, its bottom edge at `bottom`.
 pub fn open(
@@ -31,7 +32,7 @@ pub fn open(
     msgs: async_channel::Sender<Msg>,
 ) -> Option<Task<anyhow::Result<WindowHandle<Review>>>> {
     let review = Review {
-        action: crate::agent::llm::truncate(action, 60).into(),
+        action: crate::agent::llm::truncate(action, 80).into(),
         seconds,
         started: Instant::now(),
         msgs,
@@ -61,13 +62,13 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Statefu
     div()
         .id(id)
         .flex_none()
-        .px_3()
-        .py(px(6.))
+        .px(px(10.))
+        .py(px(4.))
         .rounded_full()
         .bg(bg)
         .hover(move |d| d.bg(hover))
         .cursor_pointer()
-        .text_sm()
+        .text_xs()
         .text_color(fg)
         .child(label)
 }
@@ -95,19 +96,20 @@ impl Render for Review {
                 .size_full()
                 .relative()
                 .overflow_hidden()
-                .pl(px(14.))
-                .pr(px(12.))
+                .pl(px(10.))
+                .pr(px(10.))
                 .flex()
                 .items_center()
-                .gap_3()
-                .rounded(px(18.))
+                .gap_2()
+                .rounded(px(16.))
+                .text_size(px(13.))
                 .bg(rgba(0x262628f7))
                 .border_1()
                 .border_color(hsla(0.08, 1., 0.6, 0.6))
                 .shadow_lg()
                 .child(
                     div()
-                        .size(px(34.))
+                        .size(px(28.))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -118,25 +120,16 @@ impl Render for Review {
                         .text_color(hsla(0., 0., 1., 1.))
                         .child(format!("{}", left.ceil() as u64)),
                 )
+                // Up to two lines, so the action reads whole in a narrow card.
                 .child(
                     div()
                         .flex_1()
                         .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hsla(0., 0., 1., 0.55))
-                                .child("About to"),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_color(hsla(0., 0., 1., 0.95))
-                                .child(self.action.clone()),
-                        ),
+                        .line_height(px(16.))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .text_color(hsla(0., 0., 1., 0.95))
+                        .child(self.action.clone()),
                 )
                 .child(
                     button("cancel", "Cancel", false).on_click(cx.listener(|this, _, _, _| {
