@@ -48,15 +48,38 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &LlmConfig, wav_b64: &str) 
     }
     let text = reply["choices"][0]["message"]["content"]
         .as_str()
-        .unwrap_or_default()
-        .trim();
-    // It still sometimes wraps the words in a label or in {"text": ...}.
+        .unwrap_or_default();
+    Ok(clean(text))
+}
+
+/// Strips what the model still sometimes wraps the words in: a label, quotes,
+/// or JSON such as {"text": ...} or {"transcription": ...}.
+fn clean(text: &str) -> String {
+    let text = text.trim();
     let text = text.strip_prefix("Transcript:").unwrap_or(text).trim();
-    if let Some(inner) = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| v["text"].as_str().map(str::to_string))
+    if let Some(Value::Object(map)) = serde_json::from_str::<Value>(text).ok()
+        && let [Value::String(inner)] = map.values().collect::<Vec<_>>()[..]
     {
-        return Ok(inner.trim().to_string());
+        return inner.trim().to_string();
     }
-    Ok(text.trim_matches('"').to_string())
+    text.trim_matches('"').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clean_unwraps_any_single_json_field() {
+        let said = "Go back to your normal speed.";
+        for reply in [
+            said,
+            "Transcript: Go back to your normal speed.",
+            "\"Go back to your normal speed.\"",
+            r#"{"text": "Go back to your normal speed."}"#,
+            r#"{"transcription": "Go back to your normal speed."}"#,
+        ] {
+            assert_eq!(super::clean(reply), said, "{reply}");
+        }
+        // Words that merely look like JSON stay as they are.
+        assert_eq!(super::clean(r#"{"a": 1, "b": 2}"#), r#"{"a": 1, "b": 2}"#);
+    }
 }
