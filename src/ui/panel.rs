@@ -17,11 +17,30 @@ use super::Msg;
 use super::native;
 use super::text_input::{Submitted, TextInput};
 use crate::agent::llm::truncate;
+use crate::agent::settings::{self, Speed};
 use crate::agent::{AgentEvent, Command};
 use crate::mac::ear::EarEvent;
 
 /// The window, including an 8 pt margin around the pill for its shadow.
-pub const SIZE: (f64, f64) = (560.0, 68.0);
+pub const SIZE: (f64, f64) = (600.0, 68.0);
+
+const SPEEDS: [(Speed, &str, &str); 3] = [
+    (
+        Speed::Deliberate,
+        "›",
+        "Deliberate: slow moves, 6 s to cancel a send",
+    ),
+    (
+        Speed::Balanced,
+        "››",
+        "Balanced: normal pace, 4 s to cancel a send",
+    ),
+    (
+        Speed::Fast,
+        "›››",
+        "Fast: quickest moves, 3 s to cancel a send",
+    ),
+];
 
 const PLACEHOLDER: &str = "Control computer";
 const PLACEHOLDER_LISTENING: &str = "Talk or type";
@@ -44,6 +63,8 @@ pub struct Panel {
     level: f32,
     /// Words of the phrase being spoken, or a note about the microphone.
     heard: SharedString,
+    /// The speed step under the pointer, named in the bar while hovered.
+    hovered_speed: Option<usize>,
     cmd: UnboundedSender<Command>,
     msgs: async_channel::Sender<Msg>,
     hint: Arc<Mutex<Option<i32>>>,
@@ -58,6 +79,8 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Read the saved speed now, so the switch shows it before any task.
+        settings::load();
         let input = cx.new(|cx| TextInput::new(PLACEHOLDER, cx));
         let submit = cx.subscribe_in(
             &input,
@@ -75,6 +98,7 @@ impl Panel {
             listening: false,
             level: 0.0,
             heard: SharedString::default(),
+            hovered_speed: None,
             cmd,
             msgs,
             hint,
@@ -287,6 +311,64 @@ impl Panel {
             })
     }
 
+    /// Three steps, one to three chevrons, for how fast the agent moves.
+    /// Clicking saves the setting; the agent reads it on every move, so it
+    /// applies mid-task too. A voice request changes the same setting.
+    fn speed_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = settings::speed();
+        let steps = SPEEDS.iter().enumerate().map(|(k, &(speed, glyph, _))| {
+            let on = speed == current;
+            div()
+                .id(("speed", k))
+                .h_full()
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(15.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .map(|d| {
+                    if on {
+                        d.bg(accent(0.24)).text_color(accent(1.0))
+                    } else {
+                        d.text_color(hsla(0., 0., 1., 0.42))
+                            .hover(|d| d.bg(rgba(0xffffff14)).text_color(hsla(0., 0., 1., 0.8)))
+                    }
+                })
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_speed = Some(k);
+                    } else if this.hovered_speed == Some(k) {
+                        this.hovered_speed = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let mut saved = settings::load();
+                    saved.action_speed = speed;
+                    if let Err(e) = settings::save(&saved) {
+                        log::warn!("saving speed: {e:#}");
+                    }
+                    // Reaching for the switch isn't taking over.
+                    crate::mac::watch::forget_person();
+                    cx.notify();
+                }))
+                .child(glyph)
+        });
+        div()
+            .id("speed-switch")
+            .flex_none()
+            .h(px(28.))
+            .p(px(2.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(rgba(0xffffff0d))
+            .children(steps)
+    }
+
     /// The white stop button shown while the agent works.
     fn stop(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -322,7 +404,9 @@ impl Render for Panel {
                 .text_color(color)
                 .child(text)
         };
-        let content = if !self.heard.is_empty() {
+        let content = if let Some(k) = self.hovered_speed {
+            line(SPEEDS[k].2.into(), accent(1.0)).into_any_element()
+        } else if !self.heard.is_empty() {
             line(self.heard.clone(), accent(1.0)).into_any_element()
         } else if self.running && !self.steering {
             line(self.current.clone(), hsla(0., 0., 1., 0.9)).into_any_element()
@@ -351,6 +435,7 @@ impl Render for Panel {
             .shadow_lg()
             .text_size(px(17.))
             .child(content)
+            .child(self.speed_switch(cx))
             .child(self.mic(cx))
             .when(self.running, |d| d.child(self.stop(cx)));
         div().size_full().p(px(8.)).child(pill)

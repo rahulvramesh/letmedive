@@ -85,6 +85,9 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
   or typing while it works changes its direction.
 - **⌥D** or the mic button mutes or opens the microphone.
 - **Esc Esc** or **⌥Esc** stops it. Moving the mouse or typing pauses it.
+- The **›  ››  ›››** switch in the bar sets how fast it moves: Deliberate,
+  Balanced, or Fast. Hover a step to see what it does; a change applies
+  at once, even mid-task.
 - Say things like "move slower from now on", "always use Chrome", or "show
   your messages in blue" to change its settings.
 - `letmedive --task "open Safari and search for GPUI"` runs one task in the
