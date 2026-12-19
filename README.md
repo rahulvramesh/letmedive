@@ -14,41 +14,46 @@ DeepSeek trained for computer use.
 1. **It listens while you talk.** Like Skydive, the microphone is open from
    the start (⌥D or the mic button mutes it). Audio streams into Apple's
    on-device recognizer (SpeechAnalyzer, macOS 26+), which shows your words
-   in the bar as you speak. Each finished phrase starts a task, or steers the
-   one already running. If the Mac can't recognize speech on device, Letmedive
-   cuts the audio into phrases itself and sends each one to
+   in the bar as you speak. If the Mac can't recognize speech on device,
+   Letmedive cuts the audio into phrases itself and sends each one to
    `openai/gpt-audio-1.5` for a transcript (about 1.5 s). The Swift side lives
    in `native/ear.swift`; `build.rs` compiles it into the binary.
-2. **It sees the screen as a live stream.** ScreenCaptureKit streams the main
+2. **It starts before you finish talking.** At each short pause, such as a
+   comma, what you have said so far starts a task: "Open TextEdit, make a new
+   document, and…" opens TextEdit while you are still saying the rest. The
+   agent starts on what is already clear but holds off on typing, sending,
+   or choosing anything your next words could change. Each later pause
+   updates the task, and the finished phrase replaces it.
+3. **It sees the screen as a live stream.** ScreenCaptureKit streams the main
    display at up to 15 fps and always holds the newest frame. Grabbing a
    screenshot costs nothing, and frame arrival times show when the screen has
    settled after an action, so no fixed sleeps are needed. Letmedive's own
    windows are left out of the capture.
-3. **It reads what's clickable.** The accessibility tree of the frontmost
+4. **It reads what's clickable.** The accessibility tree of the frontmost
    window becomes a numbered list (`[12] button "Search" @(778,494)`) in about
    10–100 ms. Chrome and Electron apps get their web accessibility switched on
    first.
-4. **The model acts.** Each step sends the screenshot and the element list.
+5. **The model acts.** Each step sends the screenshot and the element list.
    The reply streams, and each tool call runs the moment its arguments are
    complete, while the rest of the reply is still arriving. Coordinates use a
    0–1000 grid; [docs/MODEL_NOTES.md](docs/MODEL_NOTES.md) shows why pixels
    don't work with this model.
-5. **You see everything.** A click-through overlay draws Letmedive's cursor
+6. **You see everything.** A click-through overlay draws Letmedive's cursor
    (a black dart like Skydive's) gliding along an arc, a scan line when it
    looks, and a ripple and spark burst on each click. When it has something
    to tell you, it writes it in a large bubble at a spot it picks, dark on
    bright screens and light on dark ones. The bubble closes on your next
    request, after 12 s, or with its ×.
-6. **It can show instead of doing.** Ask where something is and it draws on
+7. **It can show instead of doing.** Ask where something is and it draws on
    the screen: a hand-drawn circle, arrow, box, or underline with a label,
    or a yellow sticky note. The cursor traces each stroke. Drawings stay
    until you ask it to clear them, or until you hover one and click its ×.
-7. **It checks before anything you can't take back.** Before it sends,
+8. **It checks before anything you can't take back.** Before it sends,
    posts, buys, pays, or permanently deletes, a card above the bar names the
    action and counts down a few seconds. Cancel stops the task; "Do it now"
    skips the wait. Clicking a button labelled Send, Buy, Delete Permanently,
    and similar forces the card even if the model forgot to ask.
-8. **Your input always wins.** Buttons, links, and tabs are pressed through
+9. **Your input always wins.** Buttons, links, and tabs are pressed through
    accessibility, so your pointer never moves. Other clicks borrow the pointer
    for a few milliseconds and put it back. When you move the mouse or type,
    the agent pauses mid-action, dims its cursor, and carries on 1.2 s after
@@ -88,8 +93,12 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
 - The **›  ››  ›››** switch in the bar sets how fast it moves: Deliberate,
   Balanced, or Fast. Hover a step to see what it does; a change applies
   at once, even mid-task.
+- The **≡** button opens your custom instructions, such as "Use Apple Mail
+  for email": one per row, with × to remove one and a field to add one.
+  Letmedive follows them in every task.
 - Say things like "move slower from now on", "always use Chrome", or "show
-  your messages in blue" to change its settings.
+  your messages in blue" to change its settings; spoken instructions show
+  up in the same list.
 - `letmedive --task "open Safari and search for GPUI"` runs one task in the
   terminal and prints every step with timings.
 - `letmedive --probe` prints what the model would see and saves the
@@ -116,7 +125,7 @@ Letmedive changes these keys in the same file itself when you ask it to:
 
 | Key | What it does |
 |---|---|
-| `instructions` | Standing preferences in your words, added to every request |
+| `instructions` | Custom instructions, one per line, added to every request |
 | `action_speed` | `deliberate`, `balanced` (default), or `fast`: cursor speed, typing pace, and how long the review card waits (6, 4, or 3 s) |
 | `reply_background`, `reply_text` | Bubble colors, such as `#1e3a8a`; empty picks by contrast |
 
@@ -146,6 +155,6 @@ Letmedive changes these keys in the same file itself when you ask it to:
   from the screenshot.
 - Speech becomes text before it reaches the agent; Skydive streams audio
   tokens straight into its model, and no model on OrcaRouter does that yet.
-- The cloud fallback waits for a pause before it transcribes a phrase, so
-  words don't appear live the way they do with Apple's recognizer.
+- The cloud fallback transcribes at pauses, so your words show up about
+  1.5 s after each pause instead of live as with Apple's recognizer.
 - It doesn't talk back yet; its replies are written on screen.

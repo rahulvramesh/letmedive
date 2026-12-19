@@ -3,6 +3,7 @@
 
 mod bubble;
 mod drawing;
+mod instructions;
 mod native;
 mod overlay;
 mod panel;
@@ -30,8 +31,9 @@ actions!(letmedive, [Quit]);
 pub(crate) enum Msg {
     Agent(AgentEvent),
     Ear(EarEvent),
-    /// The cloud transcriber's text for one phrase.
-    Heard(Option<String>),
+    /// The cloud transcriber's text for a phrase, or for the part of it
+    /// said so far.
+    Heard(Option<String>, Heard),
     Toggle,
     Mic,
     Stop,
@@ -46,6 +48,19 @@ pub(crate) enum Msg {
     Erase(usize),
     /// Time to check whether the pointer is over a drawing.
     Hover,
+    /// Open or close the custom instructions card.
+    Instructions,
+    /// The card now lists this many instructions.
+    InstructionsResized(usize),
+}
+
+/// Which transcription a [`Msg::Heard`] is: phrase number, whether it is
+/// only the part said so far, and its order among those.
+#[derive(Clone, Copy)]
+pub(crate) struct Heard {
+    pub phrase: u64,
+    pub partial: bool,
+    pub k: u32,
 }
 
 /// A drawing's × window, the area that shows it, and whether it shows.
@@ -208,6 +223,7 @@ pub fn run() {
                 f64::from(panel_origin.y) - 46.0,
             );
             let mut review: Option<gpui::WindowHandle<review::Review>> = None;
+            let mut card: Option<gpui::WindowHandle<instructions::Instructions>> = None;
             let mut closers: Vec<CloseButton> = Vec::new();
             {
                 let tx = heard_tx.clone();
@@ -273,9 +289,16 @@ pub fn run() {
                                     }
                                 }
                             }
-                            AgentEvent::ReviewDone | AgentEvent::Finished { .. } => {
-                                close_window(cx, &mut review)
+                            AgentEvent::ReviewDone => close_window(cx, &mut review),
+                            AgentEvent::Finished { .. } => {
+                                close_window(cx, &mut review);
+                                // The agent may have saved a new instruction.
+                                if let Some(c) = card {
+                                    let _ = c.update(cx, |c, _, cx| c.reload(cx));
+                                }
                             }
+                            // The card takes the keyboard; the agent needs it.
+                            AgentEvent::Started { .. } => close_window(cx, &mut card),
                             _ => {}
                         }
                         let show = match &event {
@@ -288,7 +311,12 @@ pub fn run() {
                                 said = true;
                                 Some((*x, *y, text.clone(), *light, background.clone(), text_color.clone()))
                             }
-                            AgentEvent::Finished { ok, summary } if !said => Some((
+                            // A task begun on the first words can end before
+                            // the person does; its result would talk over them.
+                            AgentEvent::Finished { ok, summary }
+                                if !said
+                                    && !panel.update(cx, |p, _, _| p.mid_phrase()).unwrap_or(false) =>
+                            Some((
                                 bubble_home.0,
                                 bubble_home.1,
                                 if *ok { summary.clone() } else { format!("⚠ {summary}") },
@@ -363,13 +391,16 @@ pub fn run() {
                             EarEvent::Engine { name } => log::info!("listening with {name}"),
                             EarEvent::Note { msg } => log::info!("ear: {msg}"),
                             EarEvent::Error { msg } => log::warn!("ear: {msg}"),
-                            EarEvent::Utterance { wav } => {
-                                log::info!("heard a phrase ({} KB), transcribing", wav.len() * 3 / 4 / 1024)
-                            }
+                            EarEvent::Utterance { wav, partial, .. } => log::info!(
+                                "heard {} ({} KB), transcribing",
+                                if *partial { "the phrase so far" } else { "a phrase" },
+                                wav.len() * 3 / 4 / 1024
+                            ),
                             EarEvent::Final { text } => log::info!("heard: {text:?}"),
                             _ => {}
                         }
-                        if let EarEvent::Utterance { wav, .. } = &event {
+                        if let EarEvent::Utterance { wav, phrase, partial, k } = &event {
+                            let which = Heard { phrase: *phrase, partial: *partial, k: *k };
                             let (http, wav, tx) = (http.clone(), wav.clone(), heard_tx.clone());
                             rt.spawn(async move {
                                 let text = match agent::load_config() {
@@ -379,14 +410,17 @@ pub fn run() {
                                 let text = text
                                     .inspect_err(|e| log::warn!("transcriber: {e:#}"))
                                     .ok();
-                                let _ = tx.send(Msg::Heard(text)).await;
+                                let _ = tx.send(Msg::Heard(text, which)).await;
                             });
                         }
-                        let _ = panel.update(cx, |p, window, cx| p.ear(&event, window, cx));
+                        let _ = panel.update(cx, |p, _, cx| p.ear(&event, cx));
                     }
-                    Msg::Heard(text) => {
-                        log::info!("transcribed: {text:?}");
-                        let _ = panel.update(cx, |p, window, cx| p.heard(text, window, cx));
+                    Msg::Heard(text, which) => {
+                        log::info!(
+                            "transcribed{}: {text:?}",
+                            if which.partial { " so far" } else { "" }
+                        );
+                        let _ = panel.update(cx, |p, _, cx| p.heard(text, which, cx));
                     }
                     Msg::Mic => {
                         listening = !listening;
@@ -394,6 +428,32 @@ pub fn run() {
                             ear::start(ear_tx.clone());
                         } else {
                             ear::stop();
+                        }
+                    }
+                    Msg::Instructions => {
+                        if card.is_some() {
+                            close_window(cx, &mut card);
+                            continue;
+                        }
+                        let bottom = f64::from(panel_origin.y) + 4.0;
+                        let msgs = heard_tx.clone();
+                        if let Some(task) = cx.update(|cx| {
+                            instructions::open(cx, bubble_home.0, bottom, msgs)
+                        }) {
+                            card = task.await.ok();
+                            if let Some(c) = card {
+                                cx.update(|cx| cx.activate(true));
+                                let _ = c.update(cx, |c, w, cx| {
+                                    native::keep_visible(w);
+                                    c.focus(w, cx);
+                                });
+                            }
+                        }
+                    }
+                    Msg::InstructionsResized(count) => {
+                        let ns = card.and_then(|c| c.update(cx, |_, w, _| native::ns_window(w)).ok().flatten());
+                        if let Some(ns) = ns {
+                            native::set_height(&ns, f64::from(instructions::height(count)));
                         }
                     }
                     Msg::Toggle => {

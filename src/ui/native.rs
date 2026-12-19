@@ -60,6 +60,17 @@ pub fn keep_visible(window: &gpui::Window) {
     });
 }
 
+/// Change a window's height, keeping its bottom edge where it is (AppKit
+/// frames start at the bottom left). Call outside GPUI updates of it.
+#[allow(unused_unsafe)]
+pub fn set_height(w: &NSWindow, height: f64) {
+    unsafe {
+        let mut frame = w.frame();
+        frame.size.height = height;
+        w.setFrame_display(frame, true);
+    }
+}
+
 /// Show or hide a window without closing it; hidden, it ignores the mouse.
 #[allow(unused_unsafe)]
 pub fn set_shown(window: &gpui::Window, shown: bool) {

@@ -275,6 +275,8 @@ private final class AppleRecognizer: Recognizer, @unchecked Sendable {
 
 /// The fallback: finds where each spoken phrase starts and ends by loudness
 /// against the room's noise floor, and emits the phrase as 16 kHz mono WAV.
+/// At each short pause inside a phrase, such as a comma, it also emits the
+/// audio so far marked partial, so the agent can start before you finish.
 private final class PhraseDetector: Recognizer {
     let name = "cloud"
     let emit: ([String: Any]) -> Void
@@ -286,10 +288,21 @@ private final class PhraseDetector: Recognizer {
     var loudMs = 0.0
     var quietMs = 0.0
     var floor: Float = 0.004
+    /// Numbers phrases, and the partial snapshots within the current one.
+    var index = 0
+    var snapshots = 0
+    var snapshotAt = 0
+    /// Where a pause began; sent as a snapshot once speech resumes, so the
+    /// pause that ends a phrase never sends one.
+    var pausedAt: Int?
 
     static let prerollSamples = 16000 * 3 / 10
     static let startMs = 80.0
     static let endMs = 650.0
+    /// A pause this long inside a phrase sends what was said so far.
+    static let pauseMs = 200.0
+    /// Speech needed since the last snapshot before sending another.
+    static let snapshotSamples = 16000 / 2
     static let maxSamples = 16000 * 15
 
     init(emit: @escaping ([String: Any]) -> Void) { self.emit = emit }
@@ -318,8 +331,20 @@ private final class PhraseDetector: Recognizer {
             return
         }
         phrase.append(contentsOf: samples)
+        let wasQuietMs = quietMs
         quietMs = loud ? 0 : quietMs + ms
-        if quietMs >= Self.endMs || phrase.count >= Self.maxSamples { end() }
+        if quietMs >= Self.endMs || phrase.count >= Self.maxSamples {
+            end()
+        } else if wasQuietMs < Self.pauseMs && quietMs >= Self.pauseMs
+                    && phrase.count - snapshotAt >= Self.snapshotSamples {
+            pausedAt = phrase.count
+        } else if loud, let at = pausedAt {
+            pausedAt = nil
+            snapshotAt = at
+            emit(["t": "utterance", "wav": wav(Array(phrase[..<at])).base64EncodedString(),
+                  "phrase": index, "partial": true, "k": snapshots])
+            snapshots += 1
+        }
     }
 
     func end() {
@@ -327,8 +352,13 @@ private final class PhraseDetector: Recognizer {
         loudMs = 0
         let voiced = Double(phrase.count) / 16.0 - quietMs
         if voiced > 250 {
-            emit(["t": "utterance", "wav": wav(phrase).base64EncodedString(), "ms": Int(voiced)])
+            emit(["t": "utterance", "wav": wav(phrase).base64EncodedString(),
+                  "phrase": index, "partial": false, "k": snapshots])
         }
+        index += 1
+        snapshots = 0
+        snapshotAt = 0
+        pausedAt = nil
         phrase = []
     }
 

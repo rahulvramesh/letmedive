@@ -231,7 +231,7 @@ pub fn schema() -> Value {
             "update_settings",
             "Save a lasting preference the person states: standing instructions (\"always use Apple Mail\"), how fast you move, or the colors of your messages. Only include what changes.",
             json!({
-                "instructions": { "type": "string", "description": "The complete new standing instructions, replacing the current ones; keep the ones that still apply." },
+                "instructions": { "type": "string", "description": "The complete new standing instructions, one short instruction per line, replacing the current ones; keep the ones that still apply." },
                 "action_speed": { "type": "string", "enum": ["deliberate", "balanced", "fast"] },
                 "reply_background": { "type": "string", "description": "Message bubble color, CSS name or #rrggbb; empty string for automatic." },
                 "reply_text": { "type": "string", "description": "Message text color, CSS name or #rrggbb; empty string for automatic." },

@@ -34,9 +34,17 @@ pub enum EarEvent {
     Final {
         text: String,
     },
-    /// A finished phrase as base64 16 kHz WAV, for the cloud transcriber.
+    /// A phrase as base64 16 kHz WAV, for the cloud transcriber. `partial`
+    /// marks the audio so far at a pause inside phrase number `phrase`; `k`
+    /// orders those snapshots. The finished phrase comes last.
     Utterance {
         wav: String,
+        #[serde(default)]
+        phrase: u64,
+        #[serde(default)]
+        partial: bool,
+        #[serde(default)]
+        k: u32,
     },
     Error {
         msg: String,

@@ -92,7 +92,7 @@ pub enum AgentEvent {
 
 /// Messages to a running session.
 pub enum Control {
-    /// The person typed more while it was working.
+    /// A note for the model from the person: more they typed or said.
     Steer(String),
     Stop(String),
 }
@@ -103,11 +103,42 @@ pub enum Command {
         text: String,
         hint_pid: Option<i32>,
     },
+    /// Spoken words: what phrase number `phrase` has said so far, or all of
+    /// it once `finished`. The first words start a task before the person
+    /// finishes talking; the rest update it.
+    Speech {
+        text: String,
+        phrase: u64,
+        finished: bool,
+        hint_pid: Option<i32>,
+    },
     Stop,
     /// Cancel what a review is waiting on, which ends the task.
     Cancel,
     /// Skip the rest of a review's countdown.
     Approve,
+}
+
+/// What to tell the model about spoken words: as a note to a running task,
+/// and as a new task. `continues` means earlier words of the same phrase
+/// already reached the agent.
+fn speech_notes(text: &str, finished: bool, continues: bool) -> (String, String) {
+    const WAIT: &str = "Start on what is already clear, but don't type, send, or choose anything their next words could change.";
+    match (finished, continues) {
+        (false, _) => (
+            format!("The person is still talking. So far they have said: \"{text}\". {WAIT}"),
+            format!(
+                "{text}\n\n(The person is still talking; this is only the start of their request. {WAIT} When nothing more is clear yet, call done; the rest arrives as a new request.)"
+            ),
+        ),
+        (true, true) => (
+            format!("The person finished talking. Their whole request: \"{text}\""),
+            format!(
+                "{text}\n\n(You already began on this while they were talking. Carry on from what is on screen; don't redo what is done.)"
+            ),
+        ),
+        (true, false) => (format!("The person adds: {text}"), text.to_string()),
+    }
 }
 
 /// How long a drawing takes to draw itself, while the cursor traces it.
@@ -189,6 +220,14 @@ pub fn spawn_controller(
     rt.spawn(async move {
         let _keep_open = sig_tx;
         let mut active: Option<(UnboundedSender<Control>, tokio::task::JoinHandle<()>)> = None;
+        // The phrase whose first words started or updated the current task
+        // while the person was still saying it.
+        let mut early: Option<u64> = None;
+        let start = |task: String, hint_pid| {
+            let (ctl_tx, ctl_rx) = unbounded_channel();
+            let handle = tokio::spawn(session::run(task, worker.clone(), events.clone(), ctl_rx, hint_pid));
+            (ctl_tx, handle)
+        };
         // Checked when each message arrives: a session can end while we wait.
         let running = |active: &Option<(UnboundedSender<Control>, tokio::task::JoinHandle<()>)>| {
             active.as_ref().filter(|(_, h)| !h.is_finished()).map(|(c, _)| c.clone())
@@ -197,14 +236,21 @@ pub fn spawn_controller(
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     None => break,
-                    Some(Command::Submit { text, hint_pid }) => match running(&active) {
-                        Some(ctl) => { let _ = ctl.send(Control::Steer(text)); }
-                        None => {
-                            let (ctl_tx, ctl_rx) = unbounded_channel();
-                            let handle = tokio::spawn(session::run(text, worker.clone(), events.clone(), ctl_rx, hint_pid));
-                            active = Some((ctl_tx, handle));
+                    Some(Command::Submit { text, hint_pid }) => {
+                        early = None;
+                        match running(&active) {
+                            Some(ctl) => { let _ = ctl.send(Control::Steer(format!("The person adds: {text}"))); }
+                            None => active = Some(start(text, hint_pid)),
                         }
-                    },
+                    }
+                    Some(Command::Speech { text, phrase, finished, hint_pid }) => {
+                        let (steer, task) = speech_notes(&text, finished, early == Some(phrase));
+                        match running(&active) {
+                            Some(ctl) => { let _ = ctl.send(Control::Steer(steer)); }
+                            None => active = Some(start(task, hint_pid)),
+                        }
+                        early = (!finished).then_some(phrase);
+                    }
                     Some(cmd @ (Command::Stop | Command::Cancel)) => if let Some(ctl) = running(&active) {
                         worker.stop();
                         let why = if matches!(cmd, Command::Cancel) { "you cancelled it" } else { "you stopped it" };

@@ -718,7 +718,6 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .line_height(px(28.))
-            .text_size(px(20.))
             .text_color(rgb(0xf4f4f8))
             .child(TextElement { input: cx.entity() })
     }

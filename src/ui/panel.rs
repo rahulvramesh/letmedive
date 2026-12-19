@@ -13,9 +13,9 @@ use gpui::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::Msg;
 use super::native;
 use super::text_input::{Submitted, TextInput};
+use super::{Heard, Msg};
 use crate::agent::llm::truncate;
 use crate::agent::settings::{self, Speed};
 use crate::agent::{AgentEvent, Command};
@@ -63,8 +63,18 @@ pub struct Panel {
     level: f32,
     /// Words of the phrase being spoken, or a note about the microphone.
     heard: SharedString,
-    /// The speed step under the pointer, named in the bar while hovered.
-    hovered_speed: Option<usize>,
+    /// Speech in progress: Apple's phrases are numbered here, the cloud's by
+    /// the ear. `finished` is the last phrase sent whole and `newest` the
+    /// latest snapshot of one still being spoken; older replies are stale.
+    apple_phrase: u64,
+    finished: Option<u64>,
+    newest: Option<(u64, u32)>,
+    /// What was last sent as said so far, so repeats aren't sent again.
+    so_far: String,
+    /// Bumped by each of Apple's partial results, so only a pause sends one.
+    partial_gen: u64,
+    /// What the control under the pointer does, shown in the bar.
+    hover_note: Option<SharedString>,
     cmd: UnboundedSender<Command>,
     msgs: async_channel::Sender<Msg>,
     hint: Arc<Mutex<Option<i32>>>,
@@ -98,7 +108,12 @@ impl Panel {
             listening: false,
             level: 0.0,
             heard: SharedString::default(),
-            hovered_speed: None,
+            apple_phrase: 0,
+            finished: None,
+            newest: None,
+            so_far: String::new(),
+            partial_gen: 0,
+            hover_note: None,
             cmd,
             msgs,
             hint,
@@ -115,12 +130,15 @@ impl Panel {
         cx.notify();
     }
 
-    /// Microphone events. A finished phrase is submitted like typed text: it
-    /// starts a task, or steers the one already running, so the agent can
-    /// begin on the first step while you are still talking.
-    pub fn ear(&mut self, event: &EarEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Microphone events. Speech reaches the agent before you finish: at
+    /// each pause, what you have said so far starts a task or updates the
+    /// one it started, and the finished phrase replaces it.
+    pub fn ear(&mut self, event: &EarEvent, cx: &mut Context<Self>) {
         match event {
             EarEvent::Engine { .. } => {
+                // A new recognizer numbers its phrases from zero again.
+                self.finished = None;
+                self.newest = None;
                 self.listening = true;
                 self.heard = SharedString::default();
                 self.refresh_placeholder(cx);
@@ -140,11 +158,32 @@ impl Panel {
                 };
             }
             EarEvent::Speech => self.heard = "…".into(),
-            EarEvent::Partial { text } => self.heard = text.clone().into(),
+            EarEvent::Partial { text } => {
+                self.heard = text.clone().into();
+                // Words stop changing when you pause: send them then.
+                self.partial_gen += 1;
+                let (generation, text, phrase) =
+                    (self.partial_gen, text.clone(), self.apple_phrase);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = this.update(cx, |p, cx| {
+                        if p.partial_gen == generation && text.split_whitespace().count() >= 2 {
+                            p.speak(text, phrase, false, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            // The cloud's snapshots so far keep their words on show.
+            EarEvent::Utterance { partial: true, .. } => {}
             EarEvent::Utterance { .. } => self.heard = "Transcribing…".into(),
             EarEvent::Final { text } => {
                 self.heard = SharedString::default();
-                self.submit(text.clone(), window, cx);
+                self.partial_gen += 1;
+                self.speak(text.clone(), self.apple_phrase, true, cx);
+                self.apple_phrase += 1;
             }
             // Notes, such as falling back to cloud speech, only go to the log.
             EarEvent::Note { .. } => {}
@@ -153,13 +192,64 @@ impl Panel {
         cx.notify();
     }
 
-    /// The cloud transcriber's text for a phrase, or nothing if it heard none.
-    pub fn heard(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The cloud transcriber's text for a phrase, or for the part said so
+    /// far, or nothing if it heard none. Replies can arrive out of order.
+    pub fn heard(&mut self, text: Option<String>, which: Heard, cx: &mut Context<Self>) {
+        let text = text.filter(|t| !t.trim().is_empty());
+        if which.partial {
+            let stale = self.finished.is_some_and(|f| which.phrase <= f)
+                || self
+                    .newest
+                    .is_some_and(|(p, k)| p == which.phrase && which.k <= k);
+            if let Some(text) = text.filter(|_| !stale) {
+                self.newest = Some((which.phrase, which.k));
+                self.heard = format!("{text}…").into();
+                self.speak(text, which.phrase, false, cx);
+            }
+            return;
+        }
         self.heard = SharedString::default();
-        match text.filter(|t| !t.trim().is_empty()) {
-            Some(text) => self.submit(text, window, cx),
+        self.finished = Some(which.phrase);
+        match text {
+            Some(text) => self.speak(text, which.phrase, true, cx),
             None => cx.notify(),
         }
+    }
+
+    /// The person is partway through a phrase the agent already started on.
+    pub fn mid_phrase(&self) -> bool {
+        !self.so_far.is_empty()
+    }
+
+    /// Sends speech to the agent: what was said so far, or the whole phrase.
+    fn speak(&mut self, text: String, phrase: u64, finished: bool, cx: &mut Context<Self>) {
+        let words = |t: &str| -> String {
+            t.chars()
+                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+                .collect::<String>()
+                .to_lowercase()
+        };
+        if !finished && words(&text) == words(&self.so_far) {
+            return;
+        }
+        if finished {
+            self.so_far.clear();
+            if self.running {
+                self.current = format!("Got it: {}", truncate(&text, 60)).into();
+                self.steering = false;
+            }
+        } else {
+            self.so_far = text.clone();
+        }
+        let _ = self.msgs.try_send(Msg::Dismiss);
+        let hint_pid = *self.hint.lock().unwrap();
+        let _ = self.cmd.send(Command::Speech {
+            text,
+            phrase,
+            finished,
+            hint_pid,
+        });
+        cx.notify();
     }
 
     fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,6 +401,48 @@ impl Panel {
             })
     }
 
+    /// Shows what a hovered control does in place of the bar's text, and
+    /// clears it when the pointer leaves that control.
+    fn note(&mut self, hovered: bool, text: &'static str, cx: &mut Context<Self>) {
+        if hovered {
+            self.hover_note = Some(text.into());
+        } else if self.hover_note.as_deref() == Some(text) {
+            self.hover_note = None;
+        }
+        cx.notify();
+    }
+
+    /// Opens the custom instructions card: a list glyph of three lines.
+    fn instructions_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = hsla(0., 0., 1., 0.72);
+        let lines = [16., 16., 10.].map(|w| div().w(px(w)).h(px(2.)).rounded_full().bg(color));
+        div()
+            .id("instructions")
+            .size(px(36.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            // Lines flush left, so the short last one reads as a list.
+            .items_start()
+            .pl(px(10.))
+            .justify_center()
+            .gap(px(3.5))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|d| d.bg(rgba(0xffffff14)))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.note(
+                    *hovered,
+                    "Custom instructions: what Letmedive always does",
+                    cx,
+                )
+            }))
+            .on_click(cx.listener(|this, _, _, _| {
+                let _ = this.msgs.try_send(Msg::Instructions);
+            }))
+            .children(lines)
+    }
+
     /// Three steps, one to three chevrons, for how fast the agent moves.
     /// Clicking saves the setting; the agent reads it on every move, so it
     /// applies mid-task too. A voice request changes the same setting.
@@ -338,12 +470,7 @@ impl Panel {
                     }
                 })
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        this.hovered_speed = Some(k);
-                    } else if this.hovered_speed == Some(k) {
-                        this.hovered_speed = None;
-                    }
-                    cx.notify();
+                    this.note(*hovered, SPEEDS[k].2, cx)
                 }))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let mut saved = settings::load();
@@ -404,8 +531,8 @@ impl Render for Panel {
                 .text_color(color)
                 .child(text)
         };
-        let content = if let Some(k) = self.hovered_speed {
-            line(SPEEDS[k].2.into(), accent(1.0)).into_any_element()
+        let content = if let Some(note) = self.hover_note.clone() {
+            line(note, accent(1.0)).into_any_element()
         } else if !self.heard.is_empty() {
             line(self.heard.clone(), accent(1.0)).into_any_element()
         } else if self.running && !self.steering {
@@ -414,6 +541,7 @@ impl Render for Panel {
             div()
                 .flex_1()
                 .overflow_hidden()
+                .text_size(px(20.))
                 .child(self.input.clone())
                 .into_any_element()
         };
@@ -435,6 +563,7 @@ impl Render for Panel {
             .shadow_lg()
             .text_size(px(17.))
             .child(content)
+            .child(self.instructions_button(cx))
             .child(self.speed_switch(cx))
             .child(self.mic(cx))
             .when(self.running, |d| d.child(self.stop(cx)));

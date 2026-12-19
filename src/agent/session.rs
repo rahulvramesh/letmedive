@@ -34,6 +34,7 @@ How to work:
 - Use open_app to start or switch apps. To search the web, open the browser, press super+l, and type the query with submit set to true, so the person sees the search happen.
 - Keyboard shortcuts are often fastest; super is the Command key.
 - Don't ask the person questions; make a sensible choice.
+- Do what they asked and stop there: don't save, close, or send anything they didn't ask for.
 - Before anything that sends, posts, buys, pays, or permanently deletes, call review with what is about to happen, then the action itself, in the same turn. The person gets a few seconds to cancel. Moving things to the Trash needs no review.
 - Keep any text you write to one short sentence; it is shown on screen.
 - To talk to the person (they ask you to say something, greet them, write or show something on their screen, or ask a question you can answer), use say to write it on their screen, then call done. Type into an app only when they name the app, person, or field to send it to; an open chat doesn't make 'say hello' a message to someone else.
@@ -99,7 +100,7 @@ async fn drive(
             }
         }
         for t in steering.drain(..) {
-            messages.push(json!({ "role": "user", "content": format!("The person adds: {t}") }));
+            messages.push(json!({ "role": "user", "content": t }));
         }
 
         emit(AgentEvent::Status("Looking".into()));
@@ -187,14 +188,23 @@ async fn drive(
             act_ms,
         });
 
-        if let Some(summary) = done {
-            return Ok(summary);
-        }
-        if completion.tool_calls.is_empty() {
+        let finished = done.or_else(|| {
             let text = completion.text.trim();
-            if !text.is_empty() {
-                return Ok(text.to_string());
+            (completion.tool_calls.is_empty() && !text.is_empty()).then(|| text.to_string())
+        });
+        if let Some(summary) = finished {
+            // What the person said or typed during this step still needs an
+            // answer, so it isn't finished yet.
+            while let Ok(c) = ctl.try_recv() {
+                match c {
+                    Control::Steer(t) => steering.push(t),
+                    Control::Stop(why) => bail!("Stopped: {why}."),
+                }
             }
+            if steering.is_empty() {
+                return Ok(summary);
+            }
+        } else if completion.tool_calls.is_empty() {
             messages.push(
                 json!({ "role": "user", "content": "Continue with a tool call, or call done." }),
             );
