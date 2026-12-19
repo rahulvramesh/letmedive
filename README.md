@@ -5,9 +5,48 @@ in the spirit of OpenAI's Skydive. It sees the screen, reads every app's
 accessibility tree, and clicks and types for you with its own cursor. Your
 mouse stays yours.
 
+[![Letmedive demo: it circles the message box, sends a message after a review countdown, remembers the follow-up, and types in TextEdit while you talk](docs/images/demo.gif)](docs/demo.mp4)
+
+*The demo above plays at double speed. [Watch the full 2-minute video with
+the spoken requests](docs/demo.mp4).*
+
 Built in Rust with [GPUI](https://www.gpui.rs) (Zed's GPU UI framework). The
 default model is `deepseek/deepseek-v4.1-flash-1214` through OrcaRouter, which
 DeepSeek trained for computer use.
+
+| ![The compact command bar](docs/images/bar.png) | ![A reply in a bubble above the bar](docs/images/bubble.png) |
+|---|---|
+| The bar stays small at the bottom of the screen and listens as you talk. | Replies appear in a bubble with a ×, colored to stand out from what's behind it. |
+| ![An arrow and a sticky note drawn on a web page](docs/images/drawing.png) | ![The review card counting down before a send](docs/images/review.png) |
+| Ask where something is and it draws on the screen. | Before it sends or deletes anything, you get a few seconds to cancel. |
+
+<p align="center"><img src="docs/images/settings.png" alt="Settings: speed and custom instructions" width="440"></p>
+
+## Install
+
+You need macOS 14 or later and an API key for
+[OrcaRouter](https://orcarouter.ai) or any OpenAI-compatible API that serves
+a vision model. Live on-device speech recognition needs macOS 26.
+
+1. Download `Letmedive.zip` from the [latest release](../../releases/latest).
+   It runs on both Apple silicon and Intel Macs.
+2. Unzip it and move `Letmedive.app` to Applications.
+3. The release isn't notarized by Apple yet, so clear the download flag once,
+   or Gatekeeper won't open it:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Letmedive.app
+   ```
+
+4. Save your key, then open the app:
+
+   ```sh
+   mkdir -p ~/.config/letmedive
+   printf %s "$ORCAROUTER_API_KEY" > ~/.config/letmedive/api_key
+   open /Applications/Letmedive.app
+   ```
+
+5. Allow Microphone, Screen Recording, and Accessibility when macOS asks.
 
 ## How it works
 
@@ -61,7 +100,10 @@ DeepSeek trained for computer use.
    you stop, looking at the screen again first. A paused sentence resumes
    where it left off. Esc twice stops it.
 
-## Run it
+## Build from source
+
+You need the Xcode 26 command line tools (for the macOS 26 SDK) and Rust
+from [rustup](https://rustup.rs).
 
 ```sh
 mkdir -p ~/.config/letmedive
@@ -96,6 +138,8 @@ every build, so the script never uses one. `LETMEDIVE_SIGN_IDENTITY` and
 The app writes its log to `~/Library/Logs/Letmedive.log`. `cargo run --release`
 still works for development; macOS then asks on behalf of your terminal.
 Esc Esc needs Input Monitoring; ⌥Esc works without it.
+
+## Use it
 
 - **Talk**, or press **⌥Space** to type a request and press Return. Talking
   or typing while it works changes its direction.
@@ -144,6 +188,17 @@ Letmedive changes these keys in the same file itself when you ask it to:
 | `action_speed` | `deliberate`, `balanced` (default), or `fast`: cursor speed, typing pace, and how long the review card waits (6, 4, or 3 s) |
 | `reply_background`, `reply_text` | Bubble colors, such as `#1e3a8a`; empty picks by contrast |
 
+## Releases
+
+Publishing a GitHub release, such as tag `v0.2.0`, runs
+[the release workflow](.github/workflows/release.yml) on a macOS 26 runner.
+It builds the universal app with `scripts/bundle.sh --universal`, stamps it
+with the tag's version, and attaches `Letmedive.zip` to the release. To
+rebuild the zip for an existing tag, run the workflow from the Actions tab.
+
+Each release is signed with a self-signed certificate that the runner
+creates for that build, so macOS asks for permissions again after an update.
+
 ## Where things live
 
 | Path | What it does |
@@ -158,11 +213,12 @@ Letmedive changes these keys in the same file itself when you ask it to:
 | `native/ear.swift` | Microphone capture, Apple speech recognition, and phrase detection |
 | `src/ui/` | GPUI command bar, overlay, drawings, message bubbles, review card, and AppKit tweaks |
 | `scripts/bundle.sh` | Builds and signs `Letmedive.app` |
+| `.github/workflows/release.yml` | Builds the release zip when a GitHub release is published |
 
 ## Known limits
 
-- Without a Developer ID certificate the app is signed for this Mac only;
-  another Mac's Gatekeeper will refuse it.
+- Without a Developer ID certificate the app isn't notarized, so another
+  Mac's Gatekeeper refuses it until you clear the download flag.
 - It can only control the main display.
 - Pausing when you type needs Input Monitoring; without it, only mouse
   movement pauses the agent.
@@ -173,3 +229,7 @@ Letmedive changes these keys in the same file itself when you ask it to:
 - The cloud fallback transcribes at pauses, so your words show up about
   1.5 s after each pause instead of live as with Apple's recognizer.
 - It doesn't talk back yet; its replies are written on screen.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
