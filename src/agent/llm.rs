@@ -23,6 +23,10 @@ pub struct LlmConfig {
     pub extra_body: Value,
     /// Transcribes speech when the Mac can't do it on device.
     pub stt_model: String,
+    /// Names the conversation for routing and prompt caching; OpenCode Go
+    /// rejects chat requests without it.
+    #[serde(skip)]
+    pub session: String,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +136,7 @@ pub async fn stream_chat(
     let response = http
         .post(&url)
         .bearer_auth(&cfg.api_key)
+        .header("x-opencode-session", &cfg.session)
         .json(&body)
         .send()
         .await

@@ -54,6 +54,9 @@ How to work:
 #[derive(Default)]
 pub struct Memory {
     tasks: Vec<Remembered>,
+    /// Sent with every request while these tasks are remembered, so the
+    /// provider can route and cache the conversation as one.
+    session: String,
 }
 
 struct Remembered {
@@ -72,6 +75,13 @@ impl Memory {
             .is_some_and(|t| t.at.elapsed() > REMEMBER_FOR)
         {
             self.tasks.clear();
+        }
+        if self.tasks.is_empty() || self.session.is_empty() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            self.session = format!("letmedive-{nanos:x}-{:x}", std::process::id());
         }
         self.tasks
             .iter()
@@ -118,8 +128,14 @@ pub async fn run(
     memory: Arc<Mutex<Memory>>,
 ) {
     let _ = events.try_send(AgentEvent::Started { task: task.clone() });
-    let earlier = memory.lock().unwrap().recall();
-    let result = drive(&task, earlier, &worker, &events, &mut ctl, hint_pid).await;
+    let (earlier, session) = {
+        let mut memory = memory.lock().unwrap();
+        (memory.recall(), memory.session.clone())
+    };
+    let result = drive(
+        &task, earlier, session, &worker, &events, &mut ctl, hint_pid,
+    )
+    .await;
     worker.end();
     let (ok, summary) = match result {
         Ok(summary) => (true, summary),
@@ -137,6 +153,7 @@ pub async fn run(
 async fn drive(
     task: &str,
     earlier: Vec<Value>,
+    session: String,
     worker: &Arc<Worker>,
     events: &async_channel::Sender<AgentEvent>,
     ctl: &mut UnboundedReceiver<Control>,
@@ -145,8 +162,12 @@ async fn drive(
     let emit = |e: AgentEvent| {
         let _ = events.try_send(e);
     };
-    let cfg = super::load_config()?;
+    let cfg = llm::LlmConfig {
+        session,
+        ..super::load_config()?
+    };
     let http = reqwest::Client::builder()
+        .user_agent(format!("letmedive/{}", crate::update::VERSION))
         .timeout(Duration::from_secs(120))
         .build()?;
     worker.reset_stop();
@@ -324,6 +345,8 @@ mod tests {
             "Opened TextEdit.".into(),
         );
         let turns = memory.recall();
+        let session = memory.session.clone();
+        assert!(!session.is_empty());
         assert_eq!(turns.len(), 4);
         assert!(
             turns[0]["content"]
@@ -343,6 +366,7 @@ mod tests {
             memory.remember(&format!("task {k}"), "done".into());
         }
         let turns = memory.recall();
+        assert_eq!(memory.session, session, "one conversation, one session");
         assert_eq!(turns.len(), 2 * REMEMBER_TASKS);
         assert!(turns[0]["content"].as_str().unwrap().ends_with("task 0"));
 
@@ -351,5 +375,9 @@ mod tests {
             t.at = six_minutes_ago;
         }
         assert!(memory.recall().is_empty());
+        assert_ne!(
+            memory.session, session,
+            "a fresh conversation gets a new session"
+        );
     }
 }

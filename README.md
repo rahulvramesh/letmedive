@@ -157,7 +157,7 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
   one. Letmedive follows them in every task.
 - Click the **Model** row in that card to open the settings window. Its
   Model page connects to OrcaRouter, OpenAI, OpenRouter, DeepSeek, Gemini,
-  Ollama, or any OpenAI-compatible address, lists that provider's models
+  OpenCode Go, Ollama, or any OpenAI-compatible address, lists that provider's models
   with search, and sets thinking: Off, Low, Medium, or High, or Off and On
   for DeepSeek models. Letmedive keeps each provider's key and model, so
   switching back restores them. The next request uses the change.

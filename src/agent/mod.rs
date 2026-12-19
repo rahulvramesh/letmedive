@@ -205,6 +205,7 @@ pub fn load_config() -> Result<LlmConfig> {
         stt_model: env("LETMEDIVE_STT_MODEL")
             .or_else(|| from_file("stt_model"))
             .unwrap_or_else(|| DEFAULT_STT_MODEL.into()),
+        session: String::new(),
     })
 }
 

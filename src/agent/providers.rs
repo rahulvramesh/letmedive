@@ -58,6 +58,13 @@ pub const PROVIDERS: &[Provider] = &[
         model: "",
     },
     Provider {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        key_url: "https://opencode.ai/console",
+        model: "deepseek-v4.1-flash",
+    },
+    Provider {
         id: "ollama",
         name: "Ollama",
         base_url: "http://localhost:11434/v1",
@@ -307,6 +314,12 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>> {
         .and_then(Value::as_array)
         .context("the answer has no model list")?
         .iter()
+        // OpenCode Go also lists embedding and decision models.
+        .filter(|m| {
+            m.get("type")
+                .and_then(Value::as_str)
+                .is_none_or(|t| t == "chat")
+        })
         .filter_map(|m| {
             m.get("id")
                 .or_else(|| m.get("name"))
