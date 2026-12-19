@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.."
 
 NAME=Letmedive
 BUNDLE_ID=${LETMEDIVE_BUNDLE_ID:-dev.letmedive.Letmedive}
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION=${LETMEDIVE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 APP=dist/$NAME.app
 LOCAL_NAME="Letmedive Local Signing"

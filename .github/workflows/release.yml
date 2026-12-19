@@ -1,0 +1,48 @@
+# Builds the universal Letmedive.app (Apple silicon + Intel) and attaches
+# Letmedive.zip to a GitHub release when it is published. Run it by hand from
+# the Actions tab to rebuild the zip for an existing release tag.
+name: macOS release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and upload to, such as v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    # native/ear.swift uses SpeechAnalyzer, which needs the macOS 26 SDK
+    # (Xcode 26) to compile.
+    runs-on: macos-26
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          # bundle.sh numbers each build by its commit count.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build, sign, and zip
+        run: LETMEDIVE_VERSION="${TAG#v}" scripts/bundle.sh --universal
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/Letmedive.zip --clobber
