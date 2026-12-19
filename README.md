@@ -209,8 +209,25 @@ It builds the universal app with `scripts/bundle.sh --universal`, stamps it
 with the tag's version, and attaches `Letmedive.zip` to the release. To
 rebuild the zip for an existing tag, run the workflow from the Actions tab.
 
-Each release is signed with a self-signed certificate that the runner
-creates for that build, so macOS asks for permissions again after an update.
+Every release is signed with the same certificate, which the workflow
+imports from the `LETMEDIVE_SIGNING_P12` and `LETMEDIVE_SIGNING_PASSWORD`
+secrets, so macOS keeps Letmedive's permissions across updates. Without
+those secrets, as in a fork, each build gets a one-off certificate instead.
+
+### Updates
+
+Letmedive checks this repository's latest release at launch and every six
+hours. When a newer one is out, a card below the bar offers it, and a dot
+appears on the sliders button. **Update** downloads `Letmedive.zip`, checks
+its signature and version, swaps it in for the running app, and reopens it.
+The settings card shows the version; click it to check now.
+`LETMEDIVE_UPDATES=off` turns checking off, and `LETMEDIVE_UPDATE_REPO`
+points it at another repository.
+
+Coming from 0.2.0 or earlier, macOS asks for Accessibility and Screen
+Recording once more, because those builds used one-off certificates. If
+Letmedive's switch already shows on but the Permissions page disagrees,
+click **Reset and ask again** there.
 
 ## Where things live
 
@@ -227,6 +244,7 @@ creates for that build, so macOS asks for permissions again after an update.
 | `native/ear.swift` | Microphone capture, Apple speech recognition, and phrase detection |
 | `src/ui/` | GPUI command bar, overlay, drawings, message bubbles, review card, settings card and window, and AppKit tweaks |
 | `scripts/bundle.sh` | Builds and signs `Letmedive.app` |
+| `src/update.rs` | Finds, downloads, checks, and installs new releases |
 | `.github/workflows/release.yml` | Builds the release zip when a GitHub release is published |
 
 ## Known limits

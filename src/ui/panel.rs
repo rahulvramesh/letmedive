@@ -60,6 +60,8 @@ pub struct Panel {
     cmd: UnboundedSender<Command>,
     msgs: async_channel::Sender<Msg>,
     hint: Arc<Mutex<Option<i32>>>,
+    /// A newer version is on offer: a dot on the settings button.
+    update: bool,
     _submit: Subscription,
 }
 
@@ -98,8 +100,14 @@ impl Panel {
             cmd,
             msgs,
             hint,
+            update: false,
             _submit: submit,
         }
+    }
+
+    pub fn set_update(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update = on;
+        cx.notify();
     }
 
     /// ⌥Space: focus the input; while running, it steers the agent.
@@ -427,8 +435,20 @@ impl Panel {
             .on_click(cx.listener(|this, _, _, _| {
                 let _ = this.msgs.try_send(Msg::Instructions);
             }))
+            .relative()
             .child(slider(2.))
             .child(slider(7.))
+            .when(self.update, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(accent(1.0)),
+                )
+            })
     }
 
     /// The white stop button shown while the agent works.

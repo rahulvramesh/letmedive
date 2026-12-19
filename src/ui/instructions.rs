@@ -44,6 +44,8 @@ const MAX_ROWS: usize = 6;
 
 pub struct Instructions {
     items: Vec<String>,
+    /// A newer version on offer.
+    update: Option<String>,
     input: Entity<TextInput>,
     msgs: async_channel::Sender<Msg>,
     _submit: Subscription,
@@ -68,6 +70,7 @@ pub fn open(
     cx: &mut App,
     x: f64,
     top: f64,
+    update: Option<String>,
     msgs: async_channel::Sender<Msg>,
 ) -> Option<Task<anyhow::Result<WindowHandle<Instructions>>>> {
     let items = saved();
@@ -90,6 +93,7 @@ pub fn open(
                 );
                 Instructions {
                     items,
+                    update,
                     input,
                     msgs,
                     _submit: submit,
@@ -221,6 +225,47 @@ impl Instructions {
             .child(div().text_color(hsla(0., 0., 1., 0.4)).child("›"))
     }
 
+    /// The version, which checks for an update when clicked, or a button
+    /// that installs the one on offer.
+    fn version(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(v) = &self.update {
+            return div()
+                .id("update")
+                .mr(px(6.))
+                .px(px(10.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(accent().opacity(0.22))
+                .text_color(accent())
+                .text_xs()
+                .cursor_pointer()
+                .hover(|d| d.bg(accent().opacity(0.32)))
+                .on_click(cx.listener(|this, _, _, _| {
+                    let _ = this.msgs.try_send(Msg::Update);
+                }))
+                .child(SharedString::from(format!("Update to {v}")))
+                .into_any_element();
+        }
+        let enabled = crate::update::enabled();
+        div()
+            .id("version")
+            .mr(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded_full()
+            .text_xs()
+            .text_color(hsla(0., 0., 1., 0.4))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.bg(rgba(0xffffff12)).text_color(hsla(0., 0., 1., 0.8)))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.msgs.try_send(Msg::CheckUpdates);
+                    }))
+            })
+            .child(SharedString::from(format!("v{}", crate::update::VERSION)))
+            .into_any_element()
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         let mut s = settings::load();
         s.instructions = self.items.join("\n");
@@ -339,6 +384,7 @@ impl Render for Instructions {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Settings"),
             )
+            .child(self.version(cx))
             .child(
                 div()
                     .id("close")

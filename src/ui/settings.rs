@@ -721,15 +721,27 @@ impl Settings {
                                         "Turn on Letmedive in the list that opens. This page updates by itself."
                                     }),
                             )
-                            // Some macOS versions report these only to a fresh launch.
+                            // A switch left on for an earlier build looks on but
+                            // doesn't apply: a reset makes a fresh entry. Some macOS
+                            // versions also report a new grant only to a fresh launch.
                             .when(p.required(), |d| {
                                 d.child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .gap(px(6.))
                                         .text_size(px(12.))
                                         .text_color(text(0.5))
-                                        .child("Turned it on and nothing changed?")
+                                        .child("Switch already on?")
+                                        .child(link(("reset", k), "Reset and ask again").on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                p.reset();
+                                                p.request();
+                                                this.asked[k] = true;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child("·")
                                         .child(link(("restart", k), "Restart Letmedive").on_click(|_, _, cx| {
                                             permissions::relaunch();
                                             cx.quit();

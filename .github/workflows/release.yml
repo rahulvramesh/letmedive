@@ -39,6 +39,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # One certificate for every release, so macOS keeps Letmedive's
+      # permissions across updates; it keys them to the certificate.
+      # Without the secrets (as in a fork), bundle.sh makes a one-off one.
+      - name: Import the release signing certificate
+        env:
+          P12: ${{ secrets.LETMEDIVE_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.LETMEDIVE_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "No LETMEDIVE_SIGNING_P12 secret; signing with a one-off certificate."
+            exit 0
+          fi
+          KC=$RUNNER_TEMP/release.keychain-db
+          PW=$(openssl rand -hex 16)
+          printf %s "$P12" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/id.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/id.p12"
+          echo "LETMEDIVE_SIGN_IDENTITY=Letmedive Release Signing" >> "$GITHUB_ENV"
+
       - name: Build, sign, and zip
         run: LETMEDIVE_VERSION="${TAG#v}" scripts/bundle.sh --universal
 

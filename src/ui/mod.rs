@@ -10,6 +10,7 @@ mod panel;
 mod review;
 mod settings;
 pub mod text_input;
+mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +59,20 @@ pub(crate) enum Msg {
     Settings(settings::Page),
     /// The person just allowed the microphone.
     MicAllowed,
+    /// A newer release exists; `manual` when the person asked to check.
+    UpdateFound(crate::update::Release, bool),
+    /// The person asked to check for an update.
+    CheckUpdates,
+    /// A check the person asked for found nothing newer.
+    UpToDate,
+    /// Download and install the release on offer.
+    Update,
+    /// Hide the update card.
+    UpdateLater,
+    UpdateProgress(f32),
+    /// The new app is unpacked and checked, ready to swap in.
+    UpdateReady(std::path::PathBuf),
+    UpdateFailed(String),
 }
 
 /// Which transcription a [`Msg::Heard`] is: phrase number, whether it is
@@ -240,6 +255,27 @@ pub fn run() {
                 f64::from(panel_origin.y + panel_size.height) - 4.0,
             );
             let mut settings_window: Option<gpui::WindowHandle<settings::Settings>> = None;
+            // A newer release, the version last offered, and its card.
+            let mut available: Option<crate::update::Release> = None;
+            let mut offered: Option<String> = None;
+            let mut update_card: Option<gpui::WindowHandle<update::Update>> = None;
+            let mut updating = false;
+            if crate::update::enabled() {
+                let (tx, http) = (heard_tx.clone(), http.clone());
+                rt.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    loop {
+                        match crate::update::check(&http).await {
+                            Ok(Some(release)) => {
+                                let _ = tx.send(Msg::UpdateFound(release, false)).await;
+                            }
+                            Ok(None) => {}
+                            Err(e) => log::warn!("update check: {e:#}"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                    }
+                });
+            }
             if onboard {
                 let _ = heard_tx.try_send(Msg::Settings(settings::Page::Permissions));
             }
@@ -310,15 +346,26 @@ pub fn run() {
                                 }
                             }
                             AgentEvent::ReviewDone => close_window(cx, &mut review),
-                            AgentEvent::Finished { .. } => {
+                            AgentEvent::Finished { ok, .. } => {
                                 close_window(cx, &mut review);
+                                // A task fails without Accessibility or Screen Recording:
+                                // the page that turns them on says more than a message.
+                                if !*ok && !permissions::ready() {
+                                    let _ = heard_tx.try_send(Msg::Settings(settings::Page::Permissions));
+                                }
                                 // The agent may have saved a new instruction.
                                 if let Some(c) = card {
                                     let _ = c.update(cx, |c, _, cx| c.reload(cx));
                                 }
                             }
                             // The card takes the keyboard; the agent needs it.
-                            AgentEvent::Started { .. } => close_window(cx, &mut card),
+                            // The update card would sit where the review card goes.
+                            AgentEvent::Started { .. } => {
+                                close_window(cx, &mut card);
+                                if !updating {
+                                    close_window(cx, &mut update_card);
+                                }
+                            }
                             _ => {}
                         }
                         let show = match &event {
@@ -335,6 +382,7 @@ pub fn run() {
                             // the person does; its result would talk over them.
                             AgentEvent::Finished { ok, summary }
                                 if !said
+                                    && (*ok || permissions::ready())
                                     && !panel.update(cx, |p, _, _| p.mid_phrase()).unwrap_or(false) =>
                             Some((
                                 bubble_home.0,
@@ -458,7 +506,7 @@ pub fn run() {
                         }
                         let msgs = heard_tx.clone();
                         if let Some(task) = cx.update(|cx| {
-                            instructions::open(cx, bubble_home.0, bubble_home.1, msgs)
+                            instructions::open(cx, bubble_home.0, bubble_home.1, available.as_ref().map(|r| r.version.clone()), msgs)
                         }) {
                             card = task.await.ok();
                             if let Some(c) = card {
@@ -489,6 +537,111 @@ pub fn run() {
                         }
                         cx.update(|cx| cx.activate(true));
                     }
+                    Msg::UpdateFound(release, manual) => {
+                        let _ = panel.update(cx, |p, _, cx| p.set_update(true, cx));
+                        let fresh = offered.as_deref() != Some(release.version.as_str());
+                        available = Some(release.clone());
+                        if (fresh || manual) && !updating {
+                            offered = Some(release.version.clone());
+                            close_window(cx, &mut card);
+                            show_update(cx, &mut update_card, bubble_home, &release, update::State::Offer, &heard_tx).await;
+                        }
+                    }
+                    Msg::CheckUpdates => {
+                        let (tx, http) = (heard_tx.clone(), http.clone());
+                        rt.spawn(async move {
+                            let msg = match crate::update::check(&http).await {
+                                Ok(Some(release)) => Msg::UpdateFound(release, true),
+                                Ok(None) => Msg::UpToDate,
+                                Err(e) => Msg::UpdateFailed(format!("{e:#}")),
+                            };
+                            let _ = tx.send(msg).await;
+                        });
+                    }
+                    Msg::UpToDate => {
+                        close_window(cx, &mut card);
+                        close_window(cx, &mut bubble);
+                        let text = format!("Letmedive {} is the latest version.", crate::update::VERSION);
+                        if let Some(task) = cx.update(|cx| {
+                            bubble::open(cx, bubble_home.0, bubble_home.1, &text, true, true, None, None)
+                        }) {
+                            bubble = task.await.ok();
+                            if let Some(b) = bubble {
+                                let _ = b.update(cx, |_, window, _| native::keep_visible(window));
+                            }
+                            shown += 1;
+                            let (tx, n) = (heard_tx.clone(), shown);
+                            rt.spawn(async move {
+                                tokio::time::sleep(bubble::LIFETIME).await;
+                                let _ = tx.send(Msg::Expire(n)).await;
+                            });
+                        }
+                    }
+                    Msg::Update => {
+                        let Some(release) = available.clone().filter(|_| !updating) else {
+                            continue;
+                        };
+                        close_window(cx, &mut card);
+                        if let Err(e) = crate::update::can_replace() {
+                            show_update(cx, &mut update_card, bubble_home, &release, update::State::Failed(format!("{e:#}")), &heard_tx).await;
+                            continue;
+                        }
+                        updating = true;
+                        show_update(cx, &mut update_card, bubble_home, &release, update::State::Progress(0.0), &heard_tx).await;
+                        let (tx, http) = (heard_tx.clone(), http.clone());
+                        rt.spawn(async move {
+                            let mut last = 0u32;
+                            let progress = |p: f32| {
+                                let pct = (p * 100.0) as u32;
+                                if pct > last {
+                                    last = pct;
+                                    let _ = tx.try_send(Msg::UpdateProgress(p.min(0.99)));
+                                }
+                            };
+                            let result = match crate::update::download(&http, &release, progress).await {
+                                Ok(zip) => {
+                                    let _ = tx.send(Msg::UpdateProgress(1.0)).await;
+                                    tokio::task::spawn_blocking(move || crate::update::unpack(&zip, &release))
+                                        .await
+                                        .map_err(anyhow::Error::from)
+                                        .and_then(|r| r)
+                                }
+                                Err(e) => Err(e),
+                            };
+                            let _ = tx
+                                .send(match result {
+                                    Ok(app) => Msg::UpdateReady(app),
+                                    Err(e) => Msg::UpdateFailed(format!("{e:#}")),
+                                })
+                                .await;
+                        });
+                    }
+                    Msg::UpdateProgress(p) => {
+                        if let Some(u) = update_card {
+                            let _ = u.update(cx, |u, _, cx| {
+                                u.state = update::State::Progress(p);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    Msg::UpdateReady(app) => match crate::update::swap_and_relaunch(&app) {
+                        Ok(()) => {
+                            log::info!("updating to {}", app.display());
+                            cx.update(|cx| cx.quit());
+                        }
+                        Err(e) => {
+                            let _ = heard_tx.try_send(Msg::UpdateFailed(format!("{e:#}")));
+                        }
+                    },
+                    Msg::UpdateFailed(e) => {
+                        log::warn!("update: {e}");
+                        updating = false;
+                        // A failed check with no release on offer has no card to show.
+                        if let Some(release) = available.clone() {
+                            show_update(cx, &mut update_card, bubble_home, &release, update::State::Failed(e), &heard_tx).await;
+                        }
+                    }
+                    Msg::UpdateLater => close_window(cx, &mut update_card),
                     Msg::MicAllowed => {
                         if wants_voice && !listening {
                             listening = true;
@@ -507,6 +660,39 @@ pub fn run() {
         })
         .detach_and_log_err(cx);
     });
+}
+
+/// Shows the update card in `state`, opening it if it isn't up.
+async fn show_update(
+    cx: &mut gpui::AsyncApp,
+    card: &mut Option<gpui::WindowHandle<update::Update>>,
+    home: (f64, f64),
+    release: &crate::update::Release,
+    state: update::State,
+    msgs: &async_channel::Sender<Msg>,
+) {
+    let mut state = Some(state);
+    if let Some(u) = *card {
+        let updated = u.update(cx, |u, _, cx| {
+            if let Some(s) = state.take() {
+                u.state = s;
+            }
+            cx.notify();
+        });
+        if updated.is_ok() {
+            return;
+        }
+    }
+    // The card isn't up, or its window is gone.
+    *card = None;
+    let Some(state) = state else { return };
+    let (release, msgs) = (release.clone(), msgs.clone());
+    if let Some(task) = cx.update(|cx| update::open(cx, home.0, home.1, release, state, msgs)) {
+        *card = task.await.ok();
+        if let Some(u) = card {
+            let _ = u.update(cx, |_, w, _| native::keep_visible(w));
+        }
+    }
 }
 
 fn close_window<V: 'static>(cx: &mut gpui::AsyncApp, handle: &mut Option<gpui::WindowHandle<V>>) {

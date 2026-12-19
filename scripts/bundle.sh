@@ -40,6 +40,9 @@ for arg in "$@"; do
   esac
 done
 
+# The app reads its own version from this, to compare with new releases.
+export LETMEDIVE_VERSION=$VERSION
+
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 if $UNIVERSAL; then

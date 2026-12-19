@@ -118,6 +118,38 @@ impl Permission {
         }
     }
 
+    /// Forgets Letmedive's entry in this permission's list. An entry made
+    /// for an earlier build signed with another certificate stays switched
+    /// on in System Settings but no longer applies; after a reset, asking
+    /// again adds an entry for this build.
+    pub fn reset(self) {
+        let service = match self {
+            Permission::Accessibility => "Accessibility",
+            Permission::ScreenRecording => "ScreenCapture",
+            Permission::Microphone => "Microphone",
+            Permission::InputMonitoring => "ListenEvent",
+        };
+        let id = bundle_path().and_then(|app| {
+            let out = Command::new("plutil")
+                .args(["-extract", "CFBundleIdentifier", "raw"])
+                .arg(app.join("Contents/Info.plist"))
+                .output()
+                .ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        });
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            return;
+        };
+        match Command::new("tccutil")
+            .args(["reset", service, &id])
+            .output()
+        {
+            Ok(out) if out.status.success() => log::info!("reset {service} for {id}"),
+            Ok(out) => log::warn!("tccutil: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => log::warn!("tccutil: {e}"),
+        }
+    }
+
     /// Opens this permission's list in System Settings.
     pub fn open_settings(self) {
         let pane = match self {

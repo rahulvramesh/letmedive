@@ -7,6 +7,7 @@ mod agent;
 mod cli;
 mod mac;
 mod ui;
+mod update;
 
 fn main() {
     let mut log =
