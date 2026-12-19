@@ -74,6 +74,16 @@ itself, right at launch. Drag it to Applications if you like, and keep it in
 one place: macOS remembers the screen recording approval by the app's
 location.
 
+`scripts/bundle.sh --universal` builds one app for both Apple silicon and
+Intel Macs and zips it as `dist/Letmedive.zip`. To run that zip on another
+Mac without a Developer ID signature, unzip it, move `Letmedive.app` to
+Applications, and clear the download flag once, since Gatekeeper refuses
+apps Apple hasn't notarized:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Letmedive.app
+```
+
 The script signs with a Developer ID certificate if your keychain has one,
 and can notarize with `LETMEDIVE_NOTARY_PROFILE`. Otherwise it creates a
 "Letmedive Local Signing" certificate once, in its own keychain

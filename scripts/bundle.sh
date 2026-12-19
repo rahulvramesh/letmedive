@@ -15,7 +15,9 @@
 # ad-hoc signature changes with every build, so each rebuild would lose
 # them. Rebuilding with the same certificate keeps them.
 #
-# Usage: scripts/bundle.sh [--open]
+# Usage: scripts/bundle.sh [--universal] [--open]
+#   --universal  one app for both Apple silicon and Intel Macs, as dist/Letmedive.zip
+#   --open       launch it when done
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,11 +30,29 @@ LOCAL_NAME="Letmedive Local Signing"
 LOCAL_KEYCHAIN=$HOME/Library/Keychains/letmedive-signing.keychain-db
 LOCAL_PASSWORD_FILE=$HOME/.config/letmedive/signing-keychain-password
 
-cargo build --release
+UNIVERSAL=false
+OPEN=false
+for arg in "$@"; do
+  case $arg in
+    --universal) UNIVERSAL=true ;;
+    --open) OPEN=true ;;
+    *) echo "usage: $0 [--universal] [--open]" >&2; exit 2 ;;
+  esac
+done
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/letmedive "$APP/Contents/MacOS/letmedive"
+if $UNIVERSAL; then
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    rustup target add "$target" >/dev/null
+    cargo build --release --target "$target"
+  done
+  lipo -create -output "$APP/Contents/MacOS/letmedive" \
+    target/aarch64-apple-darwin/release/letmedive target/x86_64-apple-darwin/release/letmedive
+else
+  cargo build --release
+  cp target/release/letmedive "$APP/Contents/MacOS/letmedive"
+fi
 
 # Icon: every size macOS asks for, from the 1024 px master.
 ICONSET=$(mktemp -d)/AppIcon.iconset
@@ -137,14 +157,17 @@ codesign --verify --strict "$APP"
 echo "Signed $APP with \"$IDENTITY\""
 codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => /  identity macOS remembers: /p'
 
+ZIP=dist/$NAME.zip
 if [[ -n ${LETMEDIVE_NOTARY_PROFILE:-} && $IDENTITY == "Developer ID Application:"* ]]; then
-  ZIP=dist/$NAME.zip
   ditto -c -k --keepParent "$APP" "$ZIP"
   xcrun notarytool submit "$ZIP" --keychain-profile "$LETMEDIVE_NOTARY_PROFILE" --wait
   xcrun stapler staple "$APP"
   ditto -c -k --keepParent "$APP" "$ZIP"
   echo "Notarized: $ZIP"
+elif $UNIVERSAL; then
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  echo "Zipped: $ZIP ($(lipo -archs "$APP/Contents/MacOS/letmedive"))"
 fi
 
-[[ ${1:-} == --open ]] && open "$APP"
+if $OPEN; then open "$APP"; fi
 exit 0
