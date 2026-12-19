@@ -12,21 +12,53 @@ use gpui::{
 
 use super::drawing::{contrast, parse_color};
 
-/// How long a bubble stays up.
-pub const LIFETIME: std::time::Duration = std::time::Duration::from_secs(12);
+/// How long a bubble stays up: 12 s, plus reading time for long text.
+pub fn lifetime(text: &str) -> std::time::Duration {
+    let extra = text.chars().count().saturating_sub(80) as u64 / 20;
+    std::time::Duration::from_secs(12 + extra)
+}
 
 const MARGIN: f32 = 8.0;
-/// The agent's own messages: one line of 18 pt text.
-const HEIGHT: f32 = 56.0;
+/// The agent's own messages: 18 pt text, one line when it fits, wrapping to
+/// at most [`MAX_LINES`] lines at the widest.
 const TEXT: f32 = 18.0;
-/// A result caption: as wide as the command bar, up to two lines of 13 pt.
+const LINE: f32 = 24.0;
+const MAX_WIDTH: f32 = 640.0;
+const MAX_LINES: usize = 4;
+/// A result caption: as wide as the command bar, 13 pt, as many lines as
+/// the result needs up to [`MAX_CAPTION_LINES`].
 const CAPTION_WIDTH: f32 = 360.0;
 const CAPTION_TEXT: f32 = 13.0;
 const CAPTION_LINE: f32 = 17.0;
+const MAX_CAPTION_LINES: usize = 8;
+
+/// How many lines `text` takes when wrapped at whole words, `per_line`
+/// characters to a line. Window sizes come from this, since GPUI lays text
+/// out only after the window exists.
+fn wrapped_lines(text: &str, per_line: usize) -> usize {
+    let mut lines = 1;
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let n = word.chars().count();
+        if used > 0 && used + 1 + n > per_line {
+            lines += 1;
+            used = 0;
+        }
+        if used == 0 {
+            // A word longer than a line breaks across lines.
+            lines += (n - 1) / per_line;
+            used = (n - 1) % per_line + 1;
+        } else {
+            used += 1 + n;
+        }
+    }
+    lines
+}
 
 pub struct Bubble {
     text: SharedString,
     caption: bool,
+    lines: usize,
     light: bool,
     background: Option<Hsla>,
     text_color: Option<Hsla>,
@@ -78,14 +110,22 @@ pub fn open(
 ) -> Option<Task<anyhow::Result<WindowHandle<Bubble>>>> {
     let screen = cx.primary_display()?.bounds();
     let chars = text.chars().count() as f32;
-    let (width, height) = if caption {
-        // About 6.8 points a character at 13 points; 290 points of text fit
-        // on a line, so longer results take a second one.
-        let lines = if chars * 6.8 > 290.0 { 2.0 } else { 1.0 };
-        (CAPTION_WIDTH, 2. * MARGIN + 20. + CAPTION_LINE * lines)
+    // Average widths, a little generous so a line never wraps unexpectedly:
+    // about 7 points a character at 13 points and 9.8 at 18. The text gets
+    // the window less padding, the gap, and the × button.
+    let (width, lines, height) = if caption {
+        let lines = wrapped_lines(text, ((CAPTION_WIDTH - 68.) / 7.0) as usize);
+        let lines = lines.min(MAX_CAPTION_LINES);
+        let height = 2. * MARGIN + 20. + CAPTION_LINE * lines as f32;
+        (CAPTION_WIDTH, lines, height)
     } else {
-        // About 9.4 points a character at 18 points, plus padding and ×.
-        ((chars.min(70.) * 9.4 + 84.0).clamp(110.0, 640.0), HEIGHT)
+        let width = (chars * 9.4 + 84.0).clamp(110.0, MAX_WIDTH);
+        let lines = if width < MAX_WIDTH {
+            1
+        } else {
+            wrapped_lines(text, ((MAX_WIDTH - 90.) / 9.8) as usize).min(MAX_LINES)
+        };
+        (width, lines, 2. * MARGIN + 16. + LINE * lines as f32)
     };
     let (w, h) = (px(width), px(height));
     let left = (px(x as f32) - w / 2.)
@@ -96,8 +136,9 @@ pub fn open(
         .max(screen.origin.y + px(30.))
         .min(screen.origin.y + screen.size.height - h - px(8.));
     let bubble = Bubble {
-        text: crate::agent::llm::truncate(text, if caption { 110 } else { 70 }).into(),
+        text: text.to_string().into(),
         caption,
+        lines,
         light,
         background: background.and_then(parse_color),
         text_color: text_color.and_then(parse_color),
@@ -152,11 +193,14 @@ impl Render for Bubble {
         let text = if self.caption {
             text.text_size(px(CAPTION_TEXT))
                 .line_height(px(CAPTION_LINE))
-                .line_clamp(2)
-                .text_ellipsis()
+                .line_clamp(MAX_CAPTION_LINES)
         } else {
-            text.whitespace_nowrap().text_size(px(TEXT))
-        };
+            text.text_size(px(TEXT))
+                .line_height(px(LINE))
+                .line_clamp(MAX_LINES)
+        }
+        // Only text past the line limit gets cut off.
+        .text_ellipsis();
         div().size_full().p(px(MARGIN)).child(
             div()
                 .size_full()
@@ -168,6 +212,8 @@ impl Render for Bubble {
                 .map(|d| {
                     if self.caption {
                         d.rounded(px(16.))
+                    } else if self.lines > 1 {
+                        d.rounded(px(20.))
                     } else {
                         d.rounded_full()
                     }

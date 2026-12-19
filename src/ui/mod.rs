@@ -406,8 +406,9 @@ pub fn run() {
                                 }
                                 shown += 1;
                                 let (tx, n) = (heard_tx.clone(), shown);
+                                let life = bubble::lifetime(&text);
                                 rt.spawn(async move {
-                                    tokio::time::sleep(bubble::LIFETIME).await;
+                                    tokio::time::sleep(life).await;
                                     let _ = tx.send(Msg::Expire(n)).await;
                                 });
                             }
@@ -571,8 +572,9 @@ pub fn run() {
                             }
                             shown += 1;
                             let (tx, n) = (heard_tx.clone(), shown);
+                            let life = bubble::lifetime(&text);
                             rt.spawn(async move {
-                                tokio::time::sleep(bubble::LIFETIME).await;
+                                tokio::time::sleep(life).await;
                                 let _ = tx.send(Msg::Expire(n)).await;
                             });
                         }
