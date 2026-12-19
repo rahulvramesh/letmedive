@@ -28,8 +28,18 @@ fn main() {
     // and the app falls back to the cloud transcriber.
     let target = format!("{arch}-apple-macos14.0");
     let lib = out.join("libletmedive_ear.a");
+    // `--sdk macosx` keeps the SDK from the selected Xcode; without it xcrun
+    // can return the Command Line Tools SDK, whose newer Swift stubs the
+    // selected linker can't read.
     let status = Command::new("xcrun")
-        .args(["swiftc", "-emit-library", "-static", "-parse-as-library"])
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-emit-library",
+            "-static",
+            "-parse-as-library",
+        ])
         .args(["-swift-version", "5", "-O", "-module-name", "LetmediveEar"])
         .args(["-target", &target, "native/ear.swift", "-o"])
         .arg(&lib)
@@ -37,7 +47,7 @@ fn main() {
         .expect("swiftc");
     assert!(status.success(), "compiling native/ear.swift failed");
 
-    let sdk = xcrun(&["--show-sdk-path"]);
+    let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
     let swiftc = PathBuf::from(xcrun(&["-f", "swiftc"]));
     let toolchain_lib = swiftc.parent().unwrap().join("../lib/swift/macosx");
     println!("cargo:rustc-link-search=native={}", out.display());
@@ -45,7 +55,13 @@ fn main() {
     println!("cargo:rustc-link-search=native={sdk}/usr/lib/swift");
     println!("cargo:rustc-link-search=native={}", toolchain_lib.display());
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    for framework in ["Speech", "AVFoundation", "AVFAudio", "CoreMedia", "Foundation"] {
+    for framework in [
+        "Speech",
+        "AVFoundation",
+        "AVFAudio",
+        "CoreMedia",
+        "Foundation",
+    ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }
