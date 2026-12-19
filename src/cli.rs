@@ -72,7 +72,14 @@ async fn task(text: String, takeover: bool) -> Result<()> {
             }
         });
     }
-    tokio::spawn(session::run(text, worker, ev_tx, ctl_rx, None));
+    tokio::spawn(session::run(
+        text,
+        worker,
+        ev_tx,
+        ctl_rx,
+        None,
+        Default::default(),
+    ));
     let mut said = false;
     while let Ok(ev) = ev_rx.recv().await {
         let t = started.elapsed().as_secs_f64();

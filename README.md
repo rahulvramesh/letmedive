@@ -99,6 +99,11 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
 
 - **Talk**, or press **⌥Space** to type a request and press Return. Talking
   or typing while it works changes its direction.
+- Like Skydive, it remembers what you asked in the last few minutes, so
+  follow-ups work: "work out 123 times 45", then "write that number on my
+  screen". After 5 minutes without a request it starts fresh. Only each
+  request and how it ended carry over, not old screenshots, so requests
+  stay small.
 - **⌥D** or the mic button mutes or opens the microphone.
 - **Esc Esc** or **⌥Esc** stops it. Moving the mouse or typing pauses it.
 - The **sliders** button in the bar opens Settings: how fast it moves

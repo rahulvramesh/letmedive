@@ -223,9 +223,10 @@ pub fn spawn_controller(
         // The phrase whose first words started or updated the current task
         // while the person was still saying it.
         let mut early: Option<u64> = None;
+        let memory = Arc::new(std::sync::Mutex::new(session::Memory::default()));
         let start = |task: String, hint_pid| {
             let (ctl_tx, ctl_rx) = unbounded_channel();
-            let handle = tokio::spawn(session::run(task, worker.clone(), events.clone(), ctl_rx, hint_pid));
+            let handle = tokio::spawn(session::run(task, worker.clone(), events.clone(), ctl_rx, hint_pid, memory.clone()));
             (ctl_tx, handle)
         };
         // Checked when each message arrives: a session can end while we wait.

@@ -4,7 +4,7 @@
 //! the moment its arguments are complete, so the first click often lands
 //! before the model has finished writing the rest of its plan.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -19,6 +19,12 @@ use super::worker::Worker;
 use super::{AgentEvent, Control};
 
 const MAX_STEPS: usize = 40;
+/// Like Skydive, earlier tasks stay in the conversation while the person
+/// keeps going, so "now the same for Bob" works; a pause this long starts
+/// a fresh one.
+const REMEMBER_FOR: Duration = Duration::from_secs(5 * 60);
+/// At most this many earlier tasks come along, newest kept.
+const REMEMBER_TASKS: usize = 10;
 /// Observations older than this many steps shrink to their first two lines.
 const KEEP_FULL_OBSERVATIONS: usize = 3;
 
@@ -41,7 +47,62 @@ How to work:
 - When they ask where something is or how to do it themselves, show them instead of doing it: draw a circle or arrow on it (add a short text label), or put a note beside it, then call done. Drawings stay until cleared; when they ask you to clear or remove them, call clear_drawings.
 - When they state a lasting preference (always use a certain app, move slower or faster, show your messages in other colors), call update_settings, confirm with say, then call done unless they also asked for a task. A one-off color for a single message goes in say itself.
 - If the person moves the mouse or types, you pause automatically; when told your actions were skipped, look at the new screen and carry on from there.
-- When the task is done, call done with a one-sentence summary. If the person only asked a question, answer it in done.";
+- Earlier tasks from the last few minutes come before the current one. Follow-ups such as 'the same', 'that', 'again', or 'undo it' refer to them; the screen may have changed since.
+- When the task is done, call done with a one-sentence summary that names what you did, such as the message, file, or result, so a follow-up can refer to it. If the person only asked a question, answer it in done.";
+
+/// Recent tasks: each request and how it ended, as text without screenshots.
+#[derive(Default)]
+pub struct Memory {
+    tasks: Vec<Remembered>,
+}
+
+struct Remembered {
+    request: String,
+    outcome: String,
+    at: Instant,
+}
+
+impl Memory {
+    /// The earlier tasks as conversation turns, forgetting them all once the
+    /// newest is older than [`REMEMBER_FOR`].
+    fn recall(&mut self) -> Vec<Value> {
+        if self
+            .tasks
+            .last()
+            .is_some_and(|t| t.at.elapsed() > REMEMBER_FOR)
+        {
+            self.tasks.clear();
+        }
+        self.tasks
+            .iter()
+            .flat_map(|t| {
+                let secs = t.at.elapsed().as_secs();
+                let ago = if secs < 90 {
+                    format!("{secs} s")
+                } else {
+                    format!("{} min", secs / 60)
+                };
+                [
+                    json!({ "role": "user", "content": format!("Earlier task, {ago} ago: {}", t.request) }),
+                    json!({ "role": "assistant", "content": t.outcome }),
+                ]
+            })
+            .collect()
+    }
+
+    fn remember(&mut self, request: &str, outcome: String) {
+        // Speech started early carries a note for the model; keep the words.
+        let request = request.split("\n\n(").next().unwrap_or(request).trim();
+        self.tasks.push(Remembered {
+            request: request.to_string(),
+            outcome,
+            at: Instant::now(),
+        });
+        if self.tasks.len() > REMEMBER_TASKS {
+            self.tasks.remove(0);
+        }
+    }
+}
 
 enum Pending {
     Waiting(oneshot::Receiver<Result<String, String>>),
@@ -54,19 +115,28 @@ pub async fn run(
     events: async_channel::Sender<AgentEvent>,
     mut ctl: UnboundedReceiver<Control>,
     hint_pid: Option<i32>,
+    memory: Arc<Mutex<Memory>>,
 ) {
     let _ = events.try_send(AgentEvent::Started { task: task.clone() });
-    let result = drive(&task, &worker, &events, &mut ctl, hint_pid).await;
+    let earlier = memory.lock().unwrap().recall();
+    let result = drive(&task, earlier, &worker, &events, &mut ctl, hint_pid).await;
     worker.end();
     let (ok, summary) = match result {
         Ok(summary) => (true, summary),
         Err(e) => (false, format!("{e:#}")),
     };
+    let outcome = if ok {
+        summary.clone()
+    } else {
+        format!("Didn't finish: {summary}")
+    };
+    memory.lock().unwrap().remember(&task, outcome);
     let _ = events.try_send(AgentEvent::Finished { ok, summary });
 }
 
 async fn drive(
     task: &str,
+    earlier: Vec<Value>,
     worker: &Arc<Worker>,
     events: &async_channel::Sender<AgentEvent>,
     ctl: &mut UnboundedReceiver<Control>,
@@ -85,10 +155,9 @@ async fn drive(
 
     let tool_schema = tools::schema();
     let system = format!("{SYSTEM_PROMPT}{}", super::settings::load().prompt());
-    let mut messages = vec![
-        json!({ "role": "system", "content": system }),
-        json!({ "role": "user", "content": format!("Task: {task}") }),
-    ];
+    let mut messages = vec![json!({ "role": "system", "content": system })];
+    messages.extend(earlier);
+    messages.push(json!({ "role": "user", "content": format!("Task: {task}") }));
     let mut observations: Vec<usize> = Vec::new();
     let mut steering: Vec<String> = Vec::new();
 
@@ -239,5 +308,48 @@ fn shrink_old_observations(messages: &mut [Value], observations: &[usize]) {
         } else {
             json!(format!("{text}[screenshot omitted]"))
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_keeps_recent_tasks_and_forgets_after_a_pause() {
+        let mut memory = Memory::default();
+        memory.remember("Send Alex 'the demo is ready'", "Sent it.".into());
+        memory.remember(
+            "Open TextEdit\n\n(The person is still talking; ...)",
+            "Opened TextEdit.".into(),
+        );
+        let turns = memory.recall();
+        assert_eq!(turns.len(), 4);
+        assert!(
+            turns[0]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("Send Alex 'the demo is ready'")
+        );
+        assert!(
+            turns[2]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("Open TextEdit")
+        );
+        assert_eq!(turns[3]["content"], "Opened TextEdit.");
+
+        for k in 0..REMEMBER_TASKS {
+            memory.remember(&format!("task {k}"), "done".into());
+        }
+        let turns = memory.recall();
+        assert_eq!(turns.len(), 2 * REMEMBER_TASKS);
+        assert!(turns[0]["content"].as_str().unwrap().ends_with("task 0"));
+
+        let six_minutes_ago = Instant::now() - Duration::from_secs(6 * 60);
+        for t in &mut memory.tasks {
+            t.at = six_minutes_ago;
+        }
+        assert!(memory.recall().is_empty());
     }
 }
