@@ -1,7 +1,8 @@
 //! A transparent, click-through window over the whole screen that shows the
 //! agent at work: Letmedive's own cursor gliding along an arc, a scan line
 //! when it looks at the screen, ripples and a spark burst on clicks, a breathing glow around the
-//! screen edge, and labeled highlights for `point`. ScreenCaptureKit leaves
+//! screen edge, labeled highlights for `point`, and the drawings from
+//! `drawing.rs`, which stay after the task ends. ScreenCaptureKit leaves
 //! the whole window out of the model's screenshots.
 
 use std::f64::consts::TAU;
@@ -13,6 +14,7 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
+use super::drawing::{self, Drawing};
 use crate::agent::AgentEvent;
 use crate::agent::llm::truncate;
 
@@ -93,6 +95,9 @@ pub struct Overlay {
     caption: Option<String>,
     ripples: Vec<((f64, f64), Instant)>,
     marks: Vec<Mark>,
+    pub drawings: Vec<Drawing>,
+    /// The person has the mouse; the agent waits.
+    paused: bool,
 }
 
 impl Overlay {
@@ -106,6 +111,18 @@ impl Overlay {
             caption: None,
             ripples: Vec::new(),
             marks: Vec::new(),
+            drawings: Vec::new(),
+            paused: false,
+        }
+    }
+
+    /// Removes these drawings, or all drawings and highlights if empty.
+    pub fn clear(&mut self, ids: &[usize]) {
+        if ids.is_empty() {
+            self.drawings.clear();
+            self.marks.clear();
+        } else {
+            self.drawings.retain(|d| !ids.contains(&d.id));
         }
     }
 
@@ -148,8 +165,19 @@ impl Overlay {
                 label: label.clone().into(),
                 since: Instant::now(),
             }),
+            AgentEvent::Draw {
+                id,
+                shape,
+                color,
+                text,
+            } => self
+                .drawings
+                .push(Drawing::new(*id, shape.clone(), color.as_deref(), text)),
+            AgentEvent::Clear { ids } => self.clear(ids),
+            AgentEvent::Paused(p) => self.paused = *p,
             AgentEvent::Finished { .. } => {
                 self.active = false;
+                self.paused = false;
                 self.caption = None;
                 self.glide = None;
             }
@@ -308,12 +336,19 @@ impl Render for Overlay {
                 });
         }
 
+        if !self.drawings.is_empty() {
+            root = root
+                .child(drawing::strokes(&self.drawings, origin))
+                .children(drawing::texts(&self.drawings, origin, bounds.size));
+        }
+
         if self.active
             && let Some(glide) = &self.glide
         {
             // Only the pointer moves: no trail or sparks, so it stays as
-            // crisp as a real one.
-            let (x, y) = local(glide.position().0);
+            // crisp as a real one. While drawing, it holds the pen.
+            let pen = self.drawings.iter().rev().find_map(Drawing::tip);
+            let (x, y) = local(pen.unwrap_or_else(|| glide.position().0));
             root = root.child(
                 div()
                     .absolute()
@@ -321,9 +356,11 @@ impl Render for Overlay {
                     .top(y - px(CURSOR_TIP))
                     .w(px(CURSOR_SIZE.0))
                     .h(px(CURSOR_SIZE.1))
+                    .when(self.paused, |d| d.opacity(0.35))
                     .child(img(CURSOR.clone()).size_full()),
             );
             let caption = match (&self.caption, self.phase) {
+                _ if self.paused => "Paused while you use the Mac".to_string(),
                 (_, Phase::Thinking) => "Thinking…".to_string(),
                 (_, Phase::Looking) => "Looking…".to_string(),
                 (Some(c), _) => c.clone(),
@@ -347,7 +384,11 @@ impl Render for Overlay {
             );
         }
 
-        if self.active || !self.ripples.is_empty() || !self.marks.is_empty() {
+        if self.active
+            || !self.ripples.is_empty()
+            || !self.marks.is_empty()
+            || self.drawings.iter().any(Drawing::animating)
+        {
             window.request_animation_frame();
         }
         root

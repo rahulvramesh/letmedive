@@ -1,5 +1,6 @@
-//! Watches for the person taking control back: moving the mouse, or pressing
-//! Esc twice within a second.
+//! Watches for the person taking control back. Moving the mouse or typing
+//! pauses the agent until they have been still for a moment (see
+//! [`person_active`]); pressing Esc twice within a second stops it.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -15,7 +16,29 @@ use super::input::{self, AGENT_TAG};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserSignal {
     EscapeTwice,
-    MouseTakeover,
+}
+
+/// When the person last moved the mouse or typed outside Letmedive.
+static PERSON_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long the person must be still before the agent carries on.
+const STILL_FOR: Duration = Duration::from_millis(1200);
+
+/// The person is using the mouse or keyboard, so the agent should wait.
+pub fn person_active() -> bool {
+    PERSON_AT
+        .lock()
+        .unwrap()
+        .is_some_and(|t| t.elapsed() < STILL_FOR)
+}
+
+/// Forget recent activity, such as the person reaching for a Letmedive
+/// button, so it doesn't pause what comes next.
+pub fn forget_person() {
+    *PERSON_AT.lock().unwrap() = None;
+}
+
+fn saw_person() {
+    *PERSON_AT.lock().unwrap() = Some(Instant::now());
 }
 
 const KEY_ESCAPE: i64 = 53;
@@ -23,7 +46,7 @@ const KEY_ESCAPE: i64 = 53;
 const TAKEOVER_DISTANCE: f64 = 3.0;
 
 pub fn start(tx: tokio::sync::mpsc::UnboundedSender<UserSignal>) {
-    let mouse_tx = tx.clone();
+    let me = std::process::id() as i64;
     std::thread::Builder::new()
         .name("takeover-monitor".into())
         .spawn(move || {
@@ -31,7 +54,6 @@ pub fn start(tx: tokio::sync::mpsc::UnboundedSender<UserSignal>) {
             // for a moment per click, so any pointer movement outside those
             // moments is the person. Polling needs no permission, unlike a tap.
             let mut last: Option<(f64, f64)> = None;
-            let mut reported: Option<Instant> = None;
             loop {
                 std::thread::sleep(Duration::from_millis(40));
                 if input::pointer_busy() {
@@ -46,11 +68,8 @@ pub fn start(tx: tokio::sync::mpsc::UnboundedSender<UserSignal>) {
                     _ => false,
                 };
                 last = now;
-                if moved && reported.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-                    reported = Some(Instant::now());
-                    if mouse_tx.send(UserSignal::MouseTakeover).is_err() {
-                        return;
-                    }
+                if moved {
+                    saw_person();
                 }
             }
         })
@@ -66,10 +85,16 @@ pub fn start(tx: tokio::sync::mpsc::UnboundedSender<UserSignal>) {
                 CGEventTapOptions::ListenOnly,
                 vec![CGEventType::KeyDown],
                 move |_, kind, event| {
-                    if matches!(kind, CGEventType::KeyDown)
-                        && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == KEY_ESCAPE
-                        && event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) != AGENT_TAG
+                    if !matches!(kind, CGEventType::KeyDown)
+                        || event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == AGENT_TAG
                     {
+                        return CallbackResult::Keep;
+                    }
+                    // Typing a request into Letmedive's own bar isn't taking over.
+                    if event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID) != me {
+                        saw_person();
+                    }
+                    if event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == KEY_ESCAPE {
                         let mut last = last_escape.lock().unwrap();
                         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
                             *last = None;
@@ -82,7 +107,7 @@ pub fn start(tx: tokio::sync::mpsc::UnboundedSender<UserSignal>) {
                 },
             );
             let Ok(tap) = tap else {
-                log::warn!("Esc-Esc stop unavailable: no event tap (grant Input Monitoring). Alt+Esc still stops.");
+                log::warn!("Esc-Esc stop and pausing while you type need Input Monitoring. Alt+Esc still stops, and moving the mouse still pauses.");
                 return;
             };
             let Ok(source) = tap.mach_port().create_runloop_source(0) else { return };

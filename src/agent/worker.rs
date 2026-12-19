@@ -3,6 +3,7 @@
 //! session sends it jobs; actions run in the order they arrive, which lets the
 //! session hand over each tool call while the model is still streaming.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,12 +15,14 @@ use anyhow::{Result, bail};
 use core_graphics::display::CGDisplay;
 use tokio::sync::oneshot;
 
-use super::AgentEvent;
 use super::llm::truncate;
-use super::tools::{Action, Direction, Target};
+use super::settings::{self, Speed};
+use super::tools::{Action, Direction, SettingsChange, Shape, Target};
+use super::{AgentEvent, DRAW_MS};
 use crate::mac::ax::{self, AxElement, AxReader, Element, Limits, Rect, Snapshot};
 use crate::mac::input::{self, Button};
 use crate::mac::screen::Screen;
+use crate::mac::watch;
 
 pub struct Observation {
     pub text: String,
@@ -50,24 +53,42 @@ enum Job {
 pub struct Worker {
     tx: mpsc::Sender<Job>,
     stop: Arc<AtomicBool>,
+    approve: Arc<AtomicBool>,
 }
+
+const SKIPPED: &str = "skipped: the person took over the mouse or keyboard, so this plan may be out of date. Look at the new screen first";
 
 impl Worker {
     pub fn spawn(events: async_channel::Sender<AgentEvent>) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let stop = Arc::new(AtomicBool::new(false));
+        let approve = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let approved = approve.clone();
         std::thread::Builder::new()
             .name("mac-worker".into())
             .spawn(move || {
-                let mut state = State::new(events, flag.clone());
+                let mut state = State::new(events, flag.clone(), approved);
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Begin { hint_pid, reply } => drop(reply.send(state.begin(hint_pid))),
-                        Job::Observe { reply } => drop(reply.send(state.observe())),
+                        Job::Observe { reply } => {
+                            // Let the person finish, so the model sees what they did.
+                            state.wait_for_person();
+                            let mut obs = state.observe();
+                            if state.interrupted.replace(false) {
+                                obs.text.insert_str(
+                                    0,
+                                    "Note: the person just used the mouse or keyboard, and your remaining actions were skipped. The screen may have changed.\n",
+                                );
+                            }
+                            drop(reply.send(obs))
+                        }
                         Job::Act { action, reply } => {
                             let result = if flag.load(Ordering::SeqCst) {
                                 Err("stopped by the person".to_string())
+                            } else if state.interrupted.get() || state.wait_for_person() {
+                                Err(SKIPPED.to_string())
                             } else {
                                 state.act(action)
                             };
@@ -84,11 +105,16 @@ impl Worker {
                 }
             })
             .expect("spawn mac worker");
-        Worker { tx, stop }
+        Worker { tx, stop, approve }
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// End a review's countdown early.
+    pub fn approve(&self) {
+        self.approve.store(true, Ordering::SeqCst);
     }
 
     pub fn reset_stop(&self) {
@@ -133,6 +159,41 @@ struct State {
     acted_at: Instant,
     /// Where Letmedive's own cursor (drawn by the overlay) is.
     agent_pos: (f64, f64),
+    approve: Arc<AtomicBool>,
+    /// The person took over since the last observation; skip queued actions.
+    interrupted: Cell<bool>,
+    /// When the person last let a review go ahead.
+    reviewed_at: Option<Instant>,
+    /// Drawing ids keep counting across tasks, since drawings outlive them.
+    drawings: usize,
+}
+
+/// Buttons that send, buy, or permanently delete. Clicking one without a
+/// review first gets a review anyway.
+const RISKY: &[&str] = &[
+    "send",
+    "post",
+    "publish",
+    "tweet",
+    "buy",
+    "purchase",
+    "pay",
+    "place order",
+    "checkout",
+    "empty trash",
+    "erase",
+    "delete permanently",
+    "delete immediately",
+];
+
+fn risky(label: &str) -> bool {
+    let label = label.trim().to_lowercase();
+    RISKY.iter().any(|w| {
+        label == *w
+            || label
+                .strip_prefix(w)
+                .is_some_and(|rest| rest.starts_with([' ', '…', '.']))
+    })
 }
 
 /// Roles where an accessibility press is a click, so the person's pointer
@@ -182,7 +243,11 @@ fn err(e: anyhow::Error) -> String {
 }
 
 impl State {
-    fn new(events: async_channel::Sender<AgentEvent>, stop: Arc<AtomicBool>) -> Self {
+    fn new(
+        events: async_channel::Sender<AgentEvent>,
+        stop: Arc<AtomicBool>,
+        approve: Arc<AtomicBool>,
+    ) -> Self {
         State {
             events,
             stop,
@@ -195,7 +260,60 @@ impl State {
             me: std::process::id() as i32,
             acted_at: Instant::now(),
             agent_pos: (0.0, 0.0),
+            approve,
+            interrupted: Cell::new(false),
+            reviewed_at: None,
+            drawings: 0,
         }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// While the person uses the mouse or keyboard, wait until they have been
+    /// still for a moment. Returns whether it waited; then the actions the
+    /// model planned before may no longer fit the screen.
+    fn wait_for_person(&self) -> bool {
+        if !watch::person_active() {
+            return false;
+        }
+        self.emit(AgentEvent::Paused(true));
+        while watch::person_active() && !self.stopped() {
+            sleep(Duration::from_millis(50));
+        }
+        self.emit(AgentEvent::Paused(false));
+        self.interrupted.set(true);
+        true
+    }
+
+    /// Show what is about to happen and give the person a few seconds to
+    /// cancel (which stops the task) or wave it through.
+    fn review(&mut self, what: &str) -> Result<(), String> {
+        let seconds = settings::speed().review_seconds();
+        self.announce(format!("Waiting for you: {what}"));
+        self.approve.store(false, Ordering::SeqCst);
+        self.emit(AgentEvent::Review {
+            action: what.to_string(),
+            seconds,
+        });
+        let started = Instant::now();
+        while started.elapsed().as_secs_f64() < seconds {
+            if self.stopped() {
+                self.emit(AgentEvent::ReviewDone);
+                return Err(format!("the person cancelled: {what}"));
+            }
+            if self.approve.swap(false, Ordering::SeqCst) {
+                break;
+            }
+            sleep(Duration::from_millis(40));
+        }
+        self.emit(AgentEvent::ReviewDone);
+        // Reaching for Cancel or "Do it now" isn't taking over.
+        watch::forget_person();
+        self.interrupted.set(false);
+        self.reviewed_at = Some(Instant::now());
+        Ok(())
     }
 
     fn emit(&self, event: AgentEvent) {
@@ -209,6 +327,9 @@ impl State {
     }
 
     fn begin(&mut self, hint_pid: Option<i32>) -> Result<()> {
+        // Typing or clicking the request just now isn't taking over.
+        watch::forget_person();
+        self.interrupted.set(false);
         if !ax::is_trusted(true) {
             bail!(
                 "Letmedive needs Accessibility access. Allow it in System Settings → Privacy & Security → Accessibility, then try again."
@@ -412,7 +533,7 @@ impl State {
         let ms = if dist < 2.0 {
             0
         } else {
-            (260.0 + dist * 0.35).clamp(260.0, 600.0) as u64
+            ((260.0 + dist * 0.35).clamp(260.0, 600.0) * settings::speed().glide_factor()) as u64
         };
         self.emit(AgentEvent::Cursor {
             x: to.0,
@@ -425,8 +546,11 @@ impl State {
 
     /// A real click at `at`. The person's pointer comes back right after.
     fn click_at(&self, at: (f64, f64), button: Button, count: u32) -> Result<(), String> {
-        if self.stop.load(Ordering::SeqCst) {
+        if self.stopped() {
             return Err("stopped by the person".into());
+        }
+        if self.wait_for_person() {
+            return Err(SKIPPED.into());
         }
         input::click(at.0, at.1, button, count).map_err(err)?;
         self.emit(AgentEvent::Click { x: at.0, y: at.1 });
@@ -453,6 +577,18 @@ impl State {
                 count,
             } => {
                 let hit = self.resolve(&target)?;
+                if let Target::Element(id) = target {
+                    let label = self.element(id)?.label.clone();
+                    if risky(&label) {
+                        if self
+                            .reviewed_at
+                            .is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+                        {
+                            self.review(&format!("Click \"{label}\""))?;
+                        }
+                        self.reviewed_at = None;
+                    }
+                }
                 let verb = match (button.as_str(), count) {
                     ("right", _) => "right-click",
                     (_, 2) => "double-click",
@@ -502,7 +638,26 @@ impl State {
                 }
                 self.announce(format!("Type \"{}\"", truncate(&text, 48)));
                 self.ensure_keyboard_target();
-                input::type_text(&text).map_err(err)?;
+                // In pieces, so the person can take over mid-way, and slower
+                // when they asked for deliberate.
+                let (piece, pause) = match settings::speed() {
+                    Speed::Deliberate => (2, 45),
+                    _ => (24, 0),
+                };
+                let chars: Vec<char> = text.chars().collect();
+                for (k, chunk) in chars.chunks(piece).enumerate() {
+                    if k > 0 && self.wait_for_person() {
+                        let rest: String = chars[k * piece..].iter().collect();
+                        return Err(format!(
+                            "stopped typing because the person took over; if the screen still fits, type exactly this remainder: {rest:?}"
+                        ));
+                    }
+                    if self.stopped() {
+                        return Err("stopped by the person".into());
+                    }
+                    input::type_text(&chunk.iter().collect::<String>()).map_err(err)?;
+                    sleep(Duration::from_millis(pause));
+                }
                 if submit {
                     sleep(Duration::from_millis(40));
                     input::press_key("Return").map_err(err)?;
@@ -605,18 +760,161 @@ impl State {
                 });
                 Ok("highlighted it on screen".into())
             }
-            Action::Say { text, at } => {
+            Action::Say {
+                text,
+                at,
+                background,
+                text_color,
+            } => {
                 let (gx, gy) = at.unwrap_or((500.0, 400.0));
                 let (x, y) = self.to_pt(gx, gy);
+                let saved = settings::load();
+                let pick = |given: Option<String>, saved: String| {
+                    given.or_else(|| (!saved.is_empty()).then_some(saved))
+                };
                 self.emit(AgentEvent::Bubble {
                     x,
                     y,
                     light: self.brightness_at((x, y)).is_none_or(|b| b > 0.5),
                     text,
+                    background: pick(background, saved.reply_background),
+                    text_color: pick(text_color, saved.reply_text),
                 });
                 Ok("shown on screen".into())
             }
+            Action::Draw { shape, color, text } => {
+                self.drawings += 1;
+                let id = self.drawings;
+                let p = |g: (f64, f64)| self.to_pt(g.0, g.1);
+                let (kind, shape, start, end) = match shape {
+                    Shape::Circle { at, size } => {
+                        let c = p(at);
+                        let r = size / 1000.0 * self.display.w;
+                        let start = (c.0 + r * (-1.9f64).cos(), c.1 + r * (-1.9f64).sin());
+                        ("circle", Shape::Circle { at: c, size: r }, start, start)
+                    }
+                    Shape::Box { from, to } => {
+                        let (a, b) = (p(from), p(to));
+                        ("box", Shape::Box { from: a, to: b }, a, a)
+                    }
+                    Shape::Arrow { from, to } => {
+                        let (a, b) = (p(from), p(to));
+                        ("arrow", Shape::Arrow { from: a, to: b }, a, b)
+                    }
+                    Shape::Underline { from, to } => {
+                        let (a, b) = (p(from), p(to));
+                        ("underline", Shape::Underline { from: a, to: b }, a, b)
+                    }
+                    Shape::Note { at } => {
+                        let c = p(at);
+                        ("note", Shape::Note { at: c }, c, c)
+                    }
+                };
+                let article = if kind.starts_with(['a', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                self.announce(if text.is_empty() {
+                    format!("Draw {article} {kind}")
+                } else {
+                    format!("Draw {article} {kind}: {}", truncate(&text, 40))
+                });
+                self.move_cursor(start);
+                self.emit(AgentEvent::Draw {
+                    id,
+                    shape,
+                    color,
+                    text,
+                });
+                // The overlay's cursor traces the stroke as it appears.
+                sleep(Duration::from_millis(DRAW_MS));
+                self.emit(AgentEvent::Cursor {
+                    x: end.0,
+                    y: end.1,
+                    ms: 0,
+                });
+                self.agent_pos = end;
+                Ok(format!("drew {kind} #{id}"))
+            }
+            Action::ClearDrawings(ids) => {
+                self.announce("Clear drawings");
+                let what = if ids.is_empty() {
+                    "cleared everything drawn on screen".to_string()
+                } else {
+                    format!("cleared {ids:?}")
+                };
+                self.emit(AgentEvent::Clear { ids });
+                Ok(what)
+            }
+            Action::Review(what) => {
+                self.review(&what)?;
+                Ok(format!(
+                    "the person saw \"{what}\" and let it go ahead; do it now"
+                ))
+            }
+            Action::UpdateSettings(change) => {
+                self.announce("Save settings");
+                update_settings(change)
+            }
             Action::Done(_) => Ok("finished".into()),
+        }
+    }
+}
+
+fn update_settings(change: SettingsChange) -> Result<String, String> {
+    let mut s = settings::load();
+    let mut saved = Vec::new();
+    if let Some(text) = change.instructions {
+        s.instructions = text.trim().to_string();
+        saved.push("standing instructions");
+    }
+    if let Some(speed) = change.action_speed {
+        s.action_speed = Speed::parse(&speed).ok_or_else(|| {
+            format!("action_speed must be deliberate, balanced, or fast, not {speed:?}")
+        })?;
+        saved.push("action speed");
+    }
+    if let Some(color) = change.reply_background {
+        s.reply_background = color.trim().to_string();
+        saved.push("message background");
+    }
+    if let Some(color) = change.reply_text {
+        s.reply_text = color.trim().to_string();
+        saved.push("message text color");
+    }
+    if saved.is_empty() {
+        return Err("nothing to change".into());
+    }
+    settings::save(&s).map_err(err)?;
+    Ok(format!("saved {}", saved.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::risky;
+
+    #[test]
+    fn only_sending_buying_and_permanent_deleting_buttons_are_risky() {
+        for label in [
+            "Send",
+            "send message",
+            "Buy Now",
+            "Place order",
+            "Empty Trash",
+            "Delete Immediately…",
+        ] {
+            assert!(risky(label), "{label}");
+        }
+        for label in [
+            "Sender",
+            "Delete",
+            "Postcode",
+            "Search",
+            "Paypal settings",
+            "Reply",
+        ] {
+            assert!(!risky(label), "{label}");
         }
     }
 }

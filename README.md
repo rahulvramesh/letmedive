@@ -35,15 +35,25 @@ DeepSeek trained for computer use.
    don't work with this model.
 5. **You see everything.** A click-through overlay draws Letmedive's cursor
    (a black dart like Skydive's) gliding along an arc, a scan line when it
-   looks, a ripple and spark burst on each click, and labeled highlights
-   when it teaches instead of doing. When it has something to tell you, it
-   writes it in a large bubble at a spot it picks, dark on bright screens and
-   light on dark ones. The bubble closes on your next request, after 12 s, or
-   with its ×.
-6. **Your input always wins.** Buttons, links, and tabs are pressed through
+   looks, and a ripple and spark burst on each click. When it has something
+   to tell you, it writes it in a large bubble at a spot it picks, dark on
+   bright screens and light on dark ones. The bubble closes on your next
+   request, after 12 s, or with its ×.
+6. **It can show instead of doing.** Ask where something is and it draws on
+   the screen: a hand-drawn circle, arrow, box, or underline with a label,
+   or a yellow sticky note. The cursor traces each stroke. Drawings stay
+   until you ask it to clear them, or until you hover one and click its ×.
+7. **It checks before anything you can't take back.** Before it sends,
+   posts, buys, pays, or permanently deletes, a card above the bar names the
+   action and counts down a few seconds. Cancel stops the task; "Do it now"
+   skips the wait. Clicking a button labelled Send, Buy, Delete Permanently,
+   and similar forces the card even if the model forgot to ask.
+8. **Your input always wins.** Buttons, links, and tabs are pressed through
    accessibility, so your pointer never moves. Other clicks borrow the pointer
-   for a few milliseconds and put it back. Moving your mouse or pressing Esc
-   twice stops the agent.
+   for a few milliseconds and put it back. When you move the mouse or type,
+   the agent pauses mid-action, dims its cursor, and carries on 1.2 s after
+   you stop, looking at the screen again first. A paused sentence resumes
+   where it left off. Esc twice stops it.
 
 ## Run it
 
@@ -74,7 +84,9 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
 - **Talk**, or press **⌥Space** to type a request and press Return. Talking
   or typing while it works changes its direction.
 - **⌥D** or the mic button mutes or opens the microphone.
-- **Esc Esc**, **⌥Esc**, or moving your mouse stops it.
+- **Esc Esc** or **⌥Esc** stops it. Moving the mouse or typing pauses it.
+- Say things like "move slower from now on", "always use Chrome", or "show
+  your messages in blue" to change its settings.
 - `letmedive --task "open Safari and search for GPUI"` runs one task in the
   terminal and prints every step with timings.
 - `letmedive --probe` prints what the model would see and saves the
@@ -91,11 +103,19 @@ Environment variables take precedence over `~/.config/letmedive/config.json`
 | `LETMEDIVE_API_KEY`, `ORCAROUTER_API_KEY` | also read from `~/.config/letmedive/api_key` |
 | `LETMEDIVE_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | `LETMEDIVE_EXTRA_BODY` | `{"thinking":{"type":"disabled"}}` |
-| `LETMEDIVE_NO_TAKEOVER` | unset; set it to keep running when the mouse moves |
+| `LETMEDIVE_NO_TAKEOVER` | unset; set it to keep running when you move the mouse or type |
 | `LETMEDIVE_VOICE` | on; `off` starts with the microphone muted |
 | `LETMEDIVE_STT` | `auto` (Apple, then cloud); `apple` or `cloud` forces one |
 | `LETMEDIVE_LOCALE` | the Mac's language, such as `en-US` |
 | `LETMEDIVE_STT_MODEL` | `openai/gpt-audio-1.5`, used only for the cloud fallback |
+
+Letmedive changes these keys in the same file itself when you ask it to:
+
+| Key | What it does |
+|---|---|
+| `instructions` | Standing preferences in your words, added to every request |
+| `action_speed` | `deliberate`, `balanced` (default), or `fast`: cursor speed, typing pace, and how long the review card waits (6, 4, or 3 s) |
+| `reply_background`, `reply_text` | Bubble colors, such as `#1e3a8a`; empty picks by contrast |
 
 ## Where things live
 
@@ -104,11 +124,12 @@ Environment variables take precedence over `~/.config/letmedive/config.json`
 | `src/agent/session.rs` | The loop: look, stream the model, act, repeat |
 | `src/agent/llm.rs` | Streaming client that hands over tool calls as soon as their arguments are complete |
 | `src/agent/tools.rs` | The tool schema the model sees, and parsing its calls |
-| `src/agent/worker.rs` | The one thread that touches the Mac: observations and actions |
+| `src/agent/worker.rs` | The one thread that touches the Mac: observations, actions, pausing, and review |
+| `src/agent/settings.rs` | Personal settings the agent can change |
 | `src/agent/stt.rs` | The cloud transcriber for when on-device speech isn't available |
 | `src/mac/` | Accessibility, ScreenCaptureKit, synthetic input, microphone, takeover watcher |
 | `native/ear.swift` | Microphone capture, Apple speech recognition, and phrase detection |
-| `src/ui/` | GPUI command bar, overlay, message bubbles, and AppKit tweaks |
+| `src/ui/` | GPUI command bar, overlay, drawings, message bubbles, review card, and AppKit tweaks |
 | `scripts/bundle.sh` | Builds and signs `Letmedive.app` |
 
 ## Known limits
@@ -116,6 +137,8 @@ Environment variables take precedence over `~/.config/letmedive/config.json`
 - Without a Developer ID certificate the app is signed for this Mac only;
   another Mac's Gatekeeper will refuse it.
 - It can only control the main display.
+- Pausing when you type needs Input Monitoring; without it, only mouse
+  movement pauses the agent.
 - It only reads the frontmost app's accessibility tree; anything else it finds
   from the screenshot.
 - Speech becomes text before it reaches the agent; Skydive streams audio

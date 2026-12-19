@@ -56,8 +56,55 @@ pub enum Action {
     Say {
         text: String,
         at: Option<(f64, f64)>,
+        background: Option<String>,
+        text_color: Option<String>,
     },
+    Draw {
+        shape: Shape,
+        color: Option<String>,
+        /// A label next to the shape, or a note's text.
+        text: String,
+    },
+    /// Remove these drawings, or all of them (and point highlights) if empty.
+    ClearDrawings(Vec<usize>),
+    /// Show what is about to be sent or deleted, and give the person a few
+    /// seconds to cancel.
+    Review(String),
+    UpdateSettings(SettingsChange),
     Done(String),
+}
+
+/// Grid points, like every other coordinate the model sends.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Circle {
+        at: (f64, f64),
+        size: f64,
+    },
+    Box {
+        from: (f64, f64),
+        to: (f64, f64),
+    },
+    /// Points at `to` from `from`.
+    Arrow {
+        from: (f64, f64),
+        to: (f64, f64),
+    },
+    Underline {
+        from: (f64, f64),
+        to: (f64, f64),
+    },
+    Note {
+        at: (f64, f64),
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsChange {
+    pub instructions: Option<String>,
+    pub action_speed: Option<String>,
+    pub reply_background: Option<String>,
+    pub reply_text: Option<String>,
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -147,8 +194,49 @@ pub fn schema() -> Value {
         tool(
             "say",
             "Write a short message to the person in a large bubble on their screen: a greeting, an answer, or something they should notice. Give x and y for the bubble's center: an empty, calm area near what the message is about, never over text they are reading or what you are working on.",
-            json!({ "text": { "type": "string", "description": "At most one short sentence." }, "x": x, "y": y }),
+            json!({
+                "text": { "type": "string", "description": "At most one short sentence." },
+                "x": x, "y": y,
+                "background": { "type": "string", "description": "Optional bubble color for this message, as a CSS color name or #rrggbb. Omit to use the saved setting." },
+                "text_color": { "type": "string", "description": "Optional text color, as a CSS color name or #rrggbb." },
+            }),
             &["text"],
+        ),
+        tool(
+            "draw",
+            "Draw on the person's screen to show or teach something, like a teacher with a marker. It stays until cleared. circle: around (x, y), `size` is the radius in grid units. arrow: from (x, y) to its tip at (to_x, to_y); give only x and y to point at (x, y) from below right. box: from corner (x, y) to corner (to_x, to_y). underline: from (x, y) to (to_x, y). note: a sticky note centered at (x, y) holding `text`. Returns the drawing's id.",
+            json!({
+                "shape": { "type": "string", "enum": ["circle", "arrow", "box", "underline", "note"] },
+                "x": x, "y": y,
+                "to_x": { "type": "number" }, "to_y": { "type": "number" },
+                "size": { "type": "number", "description": "Circle radius in grid units. Defaults to 30." },
+                "text": { "type": "string", "description": "A note's text, or a short label shown beside the shape." },
+                "color": { "type": "string", "description": "CSS color name or #rrggbb. Defaults to red." },
+            }),
+            &["shape", "x", "y"],
+        ),
+        tool(
+            "clear_drawings",
+            "Remove drawings and highlights from the person's screen. Give `ids` to remove only those; omit it to clear everything.",
+            json!({ "ids": { "type": "array", "items": { "type": "integer" } } }),
+            &[],
+        ),
+        tool(
+            "review",
+            "Call right before an action that sends, posts, buys, pays, or permanently deletes something, in the same turn as that action. It shows the person what is about to happen and gives them a few seconds to cancel; if they don't, it returns and you go ahead.",
+            json!({ "action": { "type": "string", "description": "What is about to happen, such as \"Send the email to Alex\"." } }),
+            &["action"],
+        ),
+        tool(
+            "update_settings",
+            "Save a lasting preference the person states: standing instructions (\"always use Apple Mail\"), how fast you move, or the colors of your messages. Only include what changes.",
+            json!({
+                "instructions": { "type": "string", "description": "The complete new standing instructions, replacing the current ones; keep the ones that still apply." },
+                "action_speed": { "type": "string", "enum": ["deliberate", "balanced", "fast"] },
+                "reply_background": { "type": "string", "description": "Message bubble color, CSS name or #rrggbb; empty string for automatic." },
+                "reply_text": { "type": "string", "description": "Message text color, CSS name or #rrggbb; empty string for automatic." },
+            }),
+            &[],
         ),
         tool(
             "done",
@@ -248,7 +336,70 @@ pub fn parse(name: &str, arguments: &str) -> Result<Action> {
         "say" => Action::Say {
             text: text(&v, "text").context("say needs `text`")?,
             at: num(&v, "x").zip(num(&v, "y")),
+            background: text(&v, "background").filter(|s| !s.trim().is_empty()),
+            text_color: text(&v, "text_color").filter(|s| !s.trim().is_empty()),
         },
+        "draw" => {
+            let at = (
+                num(&v, "x").context("draw needs `x`")?,
+                num(&v, "y").context("draw needs `y`")?,
+            );
+            let to = num(&v, "to_x").zip(num(&v, "to_y"));
+            let shape = match text(&v, "shape")
+                .unwrap_or_default()
+                .to_lowercase()
+                .as_str()
+            {
+                "circle" => Shape::Circle {
+                    at,
+                    size: num(&v, "size").unwrap_or(30.0).clamp(8.0, 300.0),
+                },
+                // Like box and underline: from (x, y) to (to_x, to_y). With
+                // no `to`, (x, y) is what it points at.
+                "arrow" => match to {
+                    Some(to) => Shape::Arrow { from: at, to },
+                    None => Shape::Arrow {
+                        from: ((at.0 + 70.0).min(1000.0), (at.1 + 70.0).min(1000.0)),
+                        to: at,
+                    },
+                },
+                "box" => Shape::Box {
+                    from: at,
+                    to: to.context("a box needs `to_x` and `to_y`")?,
+                },
+                "underline" => Shape::Underline {
+                    from: at,
+                    to: (num(&v, "to_x").context("an underline needs `to_x`")?, at.1),
+                },
+                "note" => Shape::Note { at },
+                other => {
+                    bail!("shape must be circle, arrow, box, underline or note, not {other:?}")
+                }
+            };
+            Action::Draw {
+                shape,
+                color: text(&v, "color").filter(|s| !s.trim().is_empty()),
+                text: text(&v, "text").unwrap_or_default(),
+            }
+        }
+        "clear_drawings" => Action::ClearDrawings(
+            v.get("ids")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|i| i.as_u64().or_else(|| i.as_str()?.trim().parse().ok()))
+                        .map(|i| i as usize)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
+        "review" => Action::Review(text(&v, "action").context("review needs `action`")?),
+        "update_settings" => Action::UpdateSettings(SettingsChange {
+            instructions: text(&v, "instructions"),
+            action_speed: text(&v, "action_speed"),
+            reply_background: text(&v, "reply_background"),
+            reply_text: text(&v, "reply_text"),
+        }),
         "done" => Action::Done(text(&v, "summary").unwrap_or_else(|| "Done.".into())),
         other => bail!("unknown tool `{other}`"),
     })
@@ -283,6 +434,38 @@ mod tests {
             }
         );
         assert!(parse("click", r#"{"x":778}"#).is_err());
+    }
+
+    #[test]
+    fn arrow_runs_to_its_tip_or_points_at_x_y_with_a_default_tail() {
+        let a = parse(
+            "draw",
+            r#"{"shape":"arrow","x":880,"y":215,"to_x":923,"to_y":163}"#,
+        );
+        assert_eq!(
+            a.unwrap(),
+            Action::Draw {
+                shape: Shape::Arrow {
+                    from: (880.0, 215.0),
+                    to: (923.0, 163.0)
+                },
+                color: None,
+                text: String::new()
+            }
+        );
+        let a = parse("draw", r#"{"shape":"arrow","x":500,"y":960}"#).unwrap();
+        assert_eq!(
+            a,
+            Action::Draw {
+                shape: Shape::Arrow {
+                    from: (570.0, 1000.0),
+                    to: (500.0, 960.0)
+                },
+                color: None,
+                text: String::new()
+            }
+        );
+        assert!(parse("draw", r#"{"shape":"box","x":1,"y":2}"#).is_err());
     }
 
     #[test]

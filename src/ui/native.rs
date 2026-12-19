@@ -60,6 +60,15 @@ pub fn keep_visible(window: &gpui::Window) {
     });
 }
 
+/// Show or hide a window without closing it; hidden, it ignores the mouse.
+#[allow(unused_unsafe)]
+pub fn set_shown(window: &gpui::Window, shown: bool) {
+    with_ns_window(window, |w| unsafe {
+        w.setAlphaValue(if shown { 1.0 } else { 0.0 });
+        w.setIgnoresMouseEvents(!shown);
+    });
+}
+
 /// Give up keyboard focus without hiding, so the agent's keystrokes reach the
 /// app it works in. A non-activating panel otherwise stays key even while
 /// another app is frontmost.

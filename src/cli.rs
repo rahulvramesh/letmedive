@@ -67,11 +67,8 @@ async fn task(text: String, takeover: bool) -> Result<()> {
         tokio::spawn(async move {
             if let Some(signal) = sig_rx.recv().await {
                 worker.stop();
-                let why = match signal {
-                    UserSignal::EscapeTwice => "you pressed Esc twice",
-                    UserSignal::MouseTakeover => "you moved the mouse",
-                };
-                let _ = ctl_tx.send(Control::Stop(why.into()));
+                let UserSignal::EscapeTwice = signal;
+                let _ = ctl_tx.send(Control::Stop("you pressed Esc twice".into()));
             }
         });
     }

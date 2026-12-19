@@ -2,9 +2,11 @@
 //! and the pump that feeds agent events into both.
 
 mod bubble;
+mod drawing;
 mod native;
 mod overlay;
 mod panel;
+mod review;
 pub mod text_input;
 
 use std::sync::{Arc, Mutex};
@@ -37,6 +39,21 @@ pub(crate) enum Msg {
     Dismiss,
     /// The bubble with this number timed out.
     Expire(u64),
+    /// The review card's buttons.
+    CancelReview,
+    Approve,
+    /// The person clicked a drawing's ×.
+    Erase(usize),
+    /// Time to check whether the pointer is over a drawing.
+    Hover,
+}
+
+/// A drawing's × window, the area that shows it, and whether it shows.
+struct CloseButton {
+    id: usize,
+    area: (f64, f64, f64, f64),
+    window: gpui::WindowHandle<drawing::Closer>,
+    shown: bool,
 }
 
 pub fn run() {
@@ -190,6 +207,16 @@ pub fn run() {
                 f64::from(panel_origin.x + panel_size.width / 2.),
                 f64::from(panel_origin.y) - 46.0,
             );
+            let mut review: Option<gpui::WindowHandle<review::Review>> = None;
+            let mut closers: Vec<CloseButton> = Vec::new();
+            {
+                let tx = heard_tx.clone();
+                rt.spawn(async move {
+                    while tx.send(Msg::Hover).await.is_ok() {
+                        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                    }
+                });
+            }
 
             let mut messages = std::pin::pin!(futures_util::stream::select(
                 ev_rx.map(Msg::Agent),
@@ -207,28 +234,75 @@ pub fn run() {
                         let _ = overlay.update(cx, |o, window, cx| o.apply(&event, window, cx));
                         // A message to show: the agent's own, or the result
                         // of a run that said nothing, just above the bar.
+                        match &event {
+                            AgentEvent::Draw { id, .. } => {
+                                let msgs = heard_tx.clone();
+                                let opened = overlay.update(cx, |o, _, cx| {
+                                    let d = o.drawings.iter().find(|d| d.id == *id)?;
+                                    Some((d.bounds(), drawing::open_closer(cx, d, msgs)?))
+                                });
+                                if let Ok(Some((area, task))) = opened
+                                    && let Ok(window) = task.await
+                                {
+                                    let _ = window.update(cx, |_, w, _| {
+                                        native::keep_visible(w);
+                                        native::set_shown(w, false);
+                                    });
+                                    closers.push(CloseButton { id: *id, area, window, shown: false });
+                                }
+                            }
+                            AgentEvent::Clear { ids } => {
+                                closers.retain(|c| {
+                                    let keep = !ids.is_empty() && !ids.contains(&c.id);
+                                    if !keep {
+                                        let _ = c.window.update(cx, |_, w, _| w.remove_window());
+                                    }
+                                    keep
+                                });
+                            }
+                            AgentEvent::Review { action, seconds } => {
+                                close_window(cx, &mut review);
+                                let bottom = f64::from(panel_origin.y) + 4.0;
+                                let msgs = heard_tx.clone();
+                                if let Some(task) = cx.update(|cx| {
+                                    review::open(cx, bubble_home.0, bottom, action, *seconds, msgs)
+                                }) {
+                                    review = task.await.ok();
+                                    if let Some(r) = review {
+                                        let _ = r.update(cx, |_, w, _| native::keep_visible(w));
+                                    }
+                                }
+                            }
+                            AgentEvent::ReviewDone | AgentEvent::Finished { .. } => {
+                                close_window(cx, &mut review)
+                            }
+                            _ => {}
+                        }
                         let show = match &event {
                             AgentEvent::Started { .. } => {
                                 said = false;
-                                close_bubble(cx, &mut bubble);
+                                close_window(cx, &mut bubble);
                                 None
                             }
-                            AgentEvent::Bubble { x, y, text, light } => {
+                            AgentEvent::Bubble { x, y, text, light, background, text_color } => {
                                 said = true;
-                                Some((*x, *y, text.clone(), *light))
+                                Some((*x, *y, text.clone(), *light, background.clone(), text_color.clone()))
                             }
                             AgentEvent::Finished { ok, summary } if !said => Some((
                                 bubble_home.0,
                                 bubble_home.1,
                                 if *ok { summary.clone() } else { format!("⚠ {summary}") },
                                 true,
+                                None,
+                                None,
                             )),
                             _ => None,
                         };
-                        if let Some((x, y, text, light)) = show {
-                            close_bubble(cx, &mut bubble);
-                            if let Some(task) = cx.update(|cx| bubble::open(cx, x, y, &text, light))
-                            {
+                        if let Some((x, y, text, light, bg, fg)) = show {
+                            close_window(cx, &mut bubble);
+                            if let Some(task) = cx.update(|cx| {
+                                bubble::open(cx, x, y, &text, light, bg.as_deref(), fg.as_deref())
+                            }) {
                                 bubble = task.await.ok();
                                 if let Some(b) = bubble {
                                     let _ = b.update(cx, |_, window, _| native::keep_visible(window));
@@ -242,10 +316,46 @@ pub fn run() {
                             }
                         }
                     }
-                    Msg::Dismiss => close_bubble(cx, &mut bubble),
+                    Msg::Dismiss => close_window(cx, &mut bubble),
                     Msg::Expire(n) => {
                         if n == shown {
-                            close_bubble(cx, &mut bubble);
+                            close_window(cx, &mut bubble);
+                        }
+                    }
+                    Msg::CancelReview => {
+                        let _ = cmd.send(Command::Cancel);
+                    }
+                    Msg::Approve => {
+                        let _ = cmd.send(Command::Approve);
+                    }
+                    Msg::Erase(id) => {
+                        let _ = overlay.update(cx, |o, _, cx| {
+                            o.clear(&[id]);
+                            cx.notify();
+                        });
+                        closers.retain(|c| {
+                            if c.id == id {
+                                let _ = c.window.update(cx, |_, w, _| w.remove_window());
+                            }
+                            c.id != id
+                        });
+                    }
+                    Msg::Hover => {
+                        if closers.is_empty() {
+                            continue;
+                        }
+                        let Some((px_, py_)) = crate::mac::input::cursor_location() else {
+                            continue;
+                        };
+                        // A margin, so the × at the corner stays while you reach it.
+                        let pad = f64::from(drawing::CLOSER_SIZE);
+                        for c in &mut closers {
+                            let (l, t, r, b) = c.area;
+                            let over = px_ > l - pad && px_ < r + pad && py_ > t - pad && py_ < b + pad;
+                            if over != c.shown {
+                                c.shown = over;
+                                let _ = c.window.update(cx, |_, w, _| native::set_shown(w, over));
+                            }
                         }
                     }
                     Msg::Ear(event) => {
@@ -300,8 +410,8 @@ pub fn run() {
     });
 }
 
-fn close_bubble(cx: &mut gpui::AsyncApp, bubble: &mut Option<gpui::WindowHandle<bubble::Bubble>>) {
-    if let Some(b) = bubble.take() {
+fn close_window<V: 'static>(cx: &mut gpui::AsyncApp, handle: &mut Option<gpui::WindowHandle<V>>) {
+    if let Some(b) = handle.take() {
         let _ = b.update(cx, |_, window, _| window.remove_window());
     }
 }

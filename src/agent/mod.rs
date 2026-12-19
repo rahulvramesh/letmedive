@@ -3,6 +3,7 @@
 
 pub mod llm;
 pub mod session;
+pub mod settings;
 pub mod stt;
 pub mod tools;
 pub mod worker;
@@ -46,13 +47,36 @@ pub enum AgentEvent {
         label: String,
     },
     /// A message bubble centered at (x, y). `light` means the screen there is
-    /// bright, so the bubble should be dark.
+    /// bright, so the bubble should be dark. Colors, when set, win over that.
     Bubble {
         x: f64,
         y: f64,
         text: String,
         light: bool,
+        background: Option<String>,
+        text_color: Option<String>,
     },
+    /// A drawing that stays on screen until cleared. The shape's coordinates
+    /// are global screen points; a circle's size is its radius in points.
+    Draw {
+        id: usize,
+        shape: tools::Shape,
+        color: Option<String>,
+        text: String,
+    },
+    /// Remove these drawings, or every drawing and highlight if empty.
+    Clear {
+        ids: Vec<usize>,
+    },
+    /// Something will be sent or deleted in `seconds` unless the person
+    /// cancels.
+    Review {
+        action: String,
+        seconds: f64,
+    },
+    ReviewDone,
+    /// The person is using the mouse or keyboard, so the agent waits.
+    Paused(bool),
     Timing {
         step: usize,
         observe_ms: u128,
@@ -75,9 +99,19 @@ pub enum Control {
 
 /// Messages from the UI.
 pub enum Command {
-    Submit { text: String, hint_pid: Option<i32> },
+    Submit {
+        text: String,
+        hint_pid: Option<i32>,
+    },
     Stop,
+    /// Cancel what a review is waiting on, which ends the task.
+    Cancel,
+    /// Skip the rest of a review's countdown.
+    Approve,
 }
+
+/// How long a drawing takes to draw itself, while the cursor traces it.
+pub const DRAW_MS: u64 = 450;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.orcarouter.ai/v1";
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -139,7 +173,8 @@ pub fn load_config() -> Result<LlmConfig> {
 }
 
 /// Runs sessions one at a time. Text submitted while a session runs steers it;
-/// the person moving the mouse or pressing Esc twice stops it.
+/// pressing Esc twice stops it. (Moving the mouse only pauses it; see
+/// `mac::watch`.)
 pub fn spawn_controller(
     rt: &tokio::runtime::Handle,
     events: async_channel::Sender<AgentEvent>,
@@ -170,18 +205,17 @@ pub fn spawn_controller(
                             active = Some((ctl_tx, handle));
                         }
                     },
-                    Some(Command::Stop) => if let Some(ctl) = running(&active) {
+                    Some(cmd @ (Command::Stop | Command::Cancel)) => if let Some(ctl) = running(&active) {
                         worker.stop();
-                        let _ = ctl.send(Control::Stop("you stopped it".into()));
+                        let why = if matches!(cmd, Command::Cancel) { "you cancelled it" } else { "you stopped it" };
+                        let _ = ctl.send(Control::Stop(why.into()));
                     },
+                    Some(Command::Approve) => worker.approve(),
                 },
                 Some(signal) = sig_rx.recv() => if let Some(ctl) = running(&active) {
                     worker.stop();
-                    let why = match signal {
-                        crate::mac::watch::UserSignal::EscapeTwice => "you pressed Esc twice",
-                        crate::mac::watch::UserSignal::MouseTakeover => "you moved the mouse",
-                    };
-                    let _ = ctl.send(Control::Stop(why.into()));
+                    let crate::mac::watch::UserSignal::EscapeTwice = signal;
+                    let _ = ctl.send(Control::Stop("you pressed Esc twice".into()));
                 },
             }
         }
