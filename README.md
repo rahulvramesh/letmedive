@@ -41,9 +41,10 @@ DeepSeek trained for computer use.
 6. **You see everything.** A click-through overlay draws Letmedive's cursor
    (a black dart like Skydive's) gliding along an arc, a scan line when it
    looks, and a ripple and spark burst on each click. When it has something
-   to tell you, it writes it in a large bubble at a spot it picks, dark on
-   bright screens and light on dark ones. The bubble closes on your next
-   request, after 12 s, or with its ×.
+   to tell you, it writes it in a bubble at a spot it picks, dark on
+   bright screens and light on dark ones. A task's result shows as a small
+   caption just above the bar, as wide as the bar. Either closes on your
+   next request, after 12 s, or with its ×.
 7. **It can show instead of doing.** Ask where something is and it draws on
    the screen: a hand-drawn circle, arrow, box, or underline with a label,
    or a yellow sticky note. The cursor traces each stroke. Drawings stay

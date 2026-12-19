@@ -218,9 +218,11 @@ pub fn run() {
             let mut shown = 0u64;
             // The current run showed a message, so its result needn't be.
             let mut said = false;
+            // Just above the bar: where results, the review card, and the
+            // settings card sit, centered, with their bottom edge here.
             let bubble_home = (
                 f64::from(panel_origin.x + panel_size.width / 2.),
-                f64::from(panel_origin.y) - 46.0,
+                f64::from(panel_origin.y) + 4.0,
             );
             let mut review: Option<gpui::WindowHandle<review::Review>> = None;
             let mut card: Option<gpui::WindowHandle<instructions::Instructions>> = None;
@@ -278,10 +280,9 @@ pub fn run() {
                             }
                             AgentEvent::Review { action, seconds } => {
                                 close_window(cx, &mut review);
-                                let bottom = f64::from(panel_origin.y) + 4.0;
                                 let msgs = heard_tx.clone();
                                 if let Some(task) = cx.update(|cx| {
-                                    review::open(cx, bubble_home.0, bottom, action, *seconds, msgs)
+                                    review::open(cx, bubble_home.0, bubble_home.1, action, *seconds, msgs)
                                 }) {
                                     review = task.await.ok();
                                     if let Some(r) = review {
@@ -309,7 +310,7 @@ pub fn run() {
                             }
                             AgentEvent::Bubble { x, y, text, light, background, text_color } => {
                                 said = true;
-                                Some((*x, *y, text.clone(), *light, background.clone(), text_color.clone()))
+                                Some((*x, *y, text.clone(), false, *light, background.clone(), text_color.clone()))
                             }
                             // A task begun on the first words can end before
                             // the person does; its result would talk over them.
@@ -321,15 +322,16 @@ pub fn run() {
                                 bubble_home.1,
                                 if *ok { summary.clone() } else { format!("⚠ {summary}") },
                                 true,
+                                true,
                                 None,
                                 None,
                             )),
                             _ => None,
                         };
-                        if let Some((x, y, text, light, bg, fg)) = show {
+                        if let Some((x, y, text, caption, light, bg, fg)) = show {
                             close_window(cx, &mut bubble);
                             if let Some(task) = cx.update(|cx| {
-                                bubble::open(cx, x, y, &text, light, bg.as_deref(), fg.as_deref())
+                                bubble::open(cx, x, y, &text, caption, light, bg.as_deref(), fg.as_deref())
                             }) {
                                 bubble = task.await.ok();
                                 if let Some(b) = bubble {
@@ -435,10 +437,9 @@ pub fn run() {
                             close_window(cx, &mut card);
                             continue;
                         }
-                        let bottom = f64::from(panel_origin.y) + 4.0;
                         let msgs = heard_tx.clone();
                         if let Some(task) = cx.update(|cx| {
-                            instructions::open(cx, bubble_home.0, bottom, msgs)
+                            instructions::open(cx, bubble_home.0, bubble_home.1, msgs)
                         }) {
                             card = task.await.ok();
                             if let Some(c) = card {
