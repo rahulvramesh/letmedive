@@ -182,9 +182,7 @@ impl Panel {
                 self.current = truncate(self.say.trim(), 90).into();
             }
             AgentEvent::Action { label } => self.current = truncate(label, 90).into(),
-            AgentEvent::Paused(true) => {
-                self.current = "Paused while you use the Mac. I'll carry on when you stop.".into()
-            }
+            AgentEvent::Paused(true) => self.current = "Paused while you use the Mac".into(),
             AgentEvent::Paused(false) => self.current = "Back to it…".into(),
             AgentEvent::ActionResult { ok: false, text } => {
                 self.current = format!("⚠ {}", truncate(text, 80)).into()
