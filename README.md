@@ -143,6 +143,11 @@ Esc Esc needs Input Monitoring; ⌥Esc works without it.
 
 - **Talk**, or press **⌥Space** to type a request and press Return. Talking
   or typing while it works changes its direction.
+- Point at an item on the main display before you start speaking and ask
+  “What does this button do?” or “Translate this.” A purple ring marks the
+  spot Letmedive sends with your request. For “Move this over there,” move
+  the pointer to the destination before you finish speaking. For typed
+  requests, hover over the item when you press Return.
 - Like Skydive, it remembers what you asked in the last few minutes, so
   follow-ups work: "work out 123 times 45", then "write that number on my
   screen". After 5 minutes without a request it starts fresh. Only each

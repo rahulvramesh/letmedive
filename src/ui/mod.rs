@@ -7,6 +7,7 @@ mod instructions;
 mod native;
 mod overlay;
 mod panel;
+mod pointing;
 mod review;
 mod settings;
 pub mod text_input;
@@ -42,6 +43,7 @@ pub(crate) enum Msg {
     Stop,
     /// A new command: the last message bubble goes away.
     Dismiss,
+    Pointed(pointing::Position),
     /// The bubble with this number timed out.
     Expire(u64),
     /// The review card's buttons.
@@ -79,6 +81,7 @@ pub(crate) enum Msg {
 /// only the part said so far, and its order among those.
 #[derive(Clone, Copy)]
 pub(crate) struct Heard {
+    pub gesture: pointing::Gesture,
     pub phrase: u64,
     pub partial: bool,
     pub k: u32,
@@ -295,8 +298,12 @@ pub fn run() {
                 ev_rx.map(Msg::Agent),
                 futures_util::stream::select(key_rx, ear_rx.map(Msg::Ear)),
             ));
+            let mut pointing = pointing::Gesture::default();
             while let Some(msg) = messages.next().await {
                 match msg {
+                    Msg::Pointed(at) => {
+                        let _ = overlay.update(cx, |o, _, cx| o.pointed(at, cx));
+                    }
                     Msg::Agent(event) => {
                         if let AgentEvent::Timing { step, observe_ms, ttft_ms, model_ms, act_ms } = &event {
                             log::info!(
@@ -469,8 +476,9 @@ pub fn run() {
                             EarEvent::Final { text } => log::info!("heard: {text:?}"),
                             _ => {}
                         }
+                        let gesture = pointing.track(&event, || pointing::sample(Bounds::new(panel_origin, panel_size)));
                         if let EarEvent::Utterance { wav, phrase, partial, k } = &event {
-                            let which = Heard { phrase: *phrase, partial: *partial, k: *k };
+                            let which = Heard { gesture, phrase: *phrase, partial: *partial, k: *k };
                             let (http, wav, tx) = (http.clone(), wav.clone(), heard_tx.clone());
                             rt.spawn(async move {
                                 let text = match agent::load_config() {
@@ -483,7 +491,7 @@ pub fn run() {
                                 let _ = tx.send(Msg::Heard(text, which)).await;
                             });
                         }
-                        let _ = panel.update(cx, |p, _, cx| p.ear(&event, cx));
+                        let _ = panel.update(cx, |p, _, cx| p.ear(&event, gesture, cx));
                     }
                     Msg::Heard(text, which) => {
                         log::info!(

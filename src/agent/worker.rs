@@ -220,7 +220,7 @@ struct Hit {
     element: Option<(String, AxElement)>,
 }
 
-fn main_display() -> Rect {
+pub(crate) fn main_display() -> Rect {
     let b = CGDisplay::main().bounds();
     Rect {
         x: b.origin.x,
@@ -403,14 +403,6 @@ impl State {
         obs
     }
 
-    fn to_grid(&self, (x, y): (f64, f64)) -> (i64, i64) {
-        let d = self.display;
-        (
-            ((x - d.x) / d.w * 1000.0).round() as i64,
-            ((y - d.y) / d.h * 1000.0).round() as i64,
-        )
-    }
-
     /// Mean brightness, 0 to 1, of the screen in a 200×60 point box around a
     /// point, from the newest frame.
     fn brightness_at(&self, (x, y): (f64, f64)) -> Option<f64> {
@@ -479,7 +471,7 @@ impl State {
         } else {
             s.push_str("Elements (ids are valid for this turn only):\n");
             for e in &snap.elements {
-                let (gx, gy) = self.to_grid(e.frame.center());
+                let (gx, gy) = self.display.to_grid(e.frame.center());
                 s.push_str(&describe(e));
                 if let Some(v) = e.value.as_ref().filter(|v| **v != e.label) {
                     let _ = write!(s, " value=\"{v}\"");

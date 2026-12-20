@@ -94,6 +94,7 @@ pub struct Overlay {
     glide: Option<Glide>,
     caption: Option<String>,
     ripples: Vec<((f64, f64), Instant)>,
+    pointed: Option<((f64, f64), Instant)>,
     marks: Vec<Mark>,
     pub drawings: Vec<Drawing>,
     /// The person has the mouse; the agent waits.
@@ -110,10 +111,16 @@ impl Overlay {
             glide: None,
             caption: None,
             ripples: Vec::new(),
+            pointed: None,
             marks: Vec::new(),
             drawings: Vec::new(),
             paused: false,
         }
+    }
+
+    pub fn pointed(&mut self, at: (f64, f64), cx: &mut Context<Self>) {
+        self.pointed = Some((at, Instant::now()));
+        cx.notify();
     }
 
     /// Removes these drawings, or all drawings and highlights if empty.
@@ -309,6 +316,20 @@ impl Render for Overlay {
             }
         }
 
+        if let Some((at, since)) = self.pointed {
+            let t = since.elapsed().as_secs_f32() / 1.4;
+            if t < 1. {
+                let (x, y) = local(at);
+                let r = 17. + 10. * (1. - t * 5.).max(0.).powi(2);
+                let alpha = ((1. - t) * 3.).min(1.);
+                root = root
+                    .child(ring(x, y, r + 1.5, hsla(0.72, 0.6, 0.15, alpha * 0.55)))
+                    .child(ring(x, y, r, accent(alpha)).bg(accent(alpha * 0.1)));
+                window.request_animation_frame();
+            } else {
+                self.pointed = None;
+            }
+        }
         self.marks.retain(|m| m.since.elapsed() < MARK_LIFETIME);
         for mark in &self.marks {
             let (x, y) = local(mark.at);

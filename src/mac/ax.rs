@@ -229,6 +229,13 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn to_grid(self, (x, y): (f64, f64)) -> (i64, i64) {
+        (
+            ((x - self.x) / self.w * 1000.0).round() as i64,
+            ((y - self.y) / self.h * 1000.0).round() as i64,
+        )
+    }
+
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }

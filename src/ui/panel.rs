@@ -14,6 +14,7 @@ use gpui::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::native;
+use super::pointing::{self, Gesture};
 use super::text_input::{Submitted, TextInput};
 use super::{Heard, Msg};
 use crate::agent::llm::truncate;
@@ -122,7 +123,7 @@ impl Panel {
     /// Microphone events. Speech reaches the agent before you finish: at
     /// each pause, what you have said so far starts a task or updates the
     /// one it started, and the finished phrase replaces it.
-    pub fn ear(&mut self, event: &EarEvent, cx: &mut Context<Self>) {
+    pub fn ear(&mut self, event: &EarEvent, gesture: Gesture, cx: &mut Context<Self>) {
         match event {
             EarEvent::Engine { .. } => {
                 // A new recognizer numbers its phrases from zero again.
@@ -159,7 +160,7 @@ impl Panel {
                         .await;
                     let _ = this.update(cx, |p, cx| {
                         if p.partial_gen == generation && text.split_whitespace().count() >= 2 {
-                            p.speak(text, phrase, false, cx);
+                            p.speak(text, phrase, false, gesture, cx);
                         }
                     });
                 })
@@ -171,7 +172,7 @@ impl Panel {
             EarEvent::Final { text } => {
                 self.heard = SharedString::default();
                 self.partial_gen += 1;
-                self.speak(text.clone(), self.apple_phrase, true, cx);
+                self.speak(text.clone(), self.apple_phrase, true, gesture, cx);
                 self.apple_phrase += 1;
             }
             // Notes, such as falling back to cloud speech, only go to the log.
@@ -193,14 +194,14 @@ impl Panel {
             if let Some(text) = text.filter(|_| !stale) {
                 self.newest = Some((which.phrase, which.k));
                 self.heard = format!("{text}…").into();
-                self.speak(text, which.phrase, false, cx);
+                self.speak(text, which.phrase, false, which.gesture, cx);
             }
             return;
         }
         self.heard = SharedString::default();
         self.finished = Some(which.phrase);
         match text {
-            Some(text) => self.speak(text, which.phrase, true, cx),
+            Some(text) => self.speak(text, which.phrase, true, which.gesture, cx),
             None => cx.notify(),
         }
     }
@@ -211,7 +212,14 @@ impl Panel {
     }
 
     /// Sends speech to the agent: what was said so far, or the whole phrase.
-    fn speak(&mut self, text: String, phrase: u64, finished: bool, cx: &mut Context<Self>) {
+    fn speak(
+        &mut self,
+        text: String,
+        phrase: u64,
+        finished: bool,
+        gesture: Gesture,
+        cx: &mut Context<Self>,
+    ) {
         let words = |t: &str| -> String {
             t.chars()
                 .filter(|c| c.is_alphanumeric() || c.is_whitespace())
@@ -230,7 +238,7 @@ impl Panel {
         } else {
             self.so_far = text.clone();
         }
-        let _ = self.msgs.try_send(Msg::Dismiss);
+        let text = self.request(text, gesture);
         let hint_pid = *self.hint.lock().unwrap();
         let _ = self.cmd.send(Command::Speech {
             text,
@@ -241,13 +249,22 @@ impl Panel {
         cx.notify();
     }
 
+    fn request(&self, mut text: String, gesture: Gesture) -> String {
+        let _ = self.msgs.try_send(Msg::Dismiss);
+        if let Some(at) = gesture.annotate(&mut text) {
+            let _ = self.msgs.try_send(Msg::Pointed(at));
+        }
+        text
+    }
+
     fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             self.current = format!("Got it: {}", truncate(&text, 60)).into();
             self.steering = false;
             native::resign_key(window);
         }
-        let _ = self.msgs.try_send(Msg::Dismiss);
+        let at = pointing::sample(window.bounds());
+        let text = self.request(text, Gesture { start: at, end: at });
         let hint_pid = *self.hint.lock().unwrap();
         let _ = self.cmd.send(Command::Submit { text, hint_pid });
         cx.notify();
@@ -268,7 +285,7 @@ impl Panel {
                 self.running = true;
                 self.steering = false;
                 self.say.clear();
-                self.current = truncate(task, 70).into();
+                self.current = truncate(task.split("\n\n(").next().unwrap_or(task), 70).into();
                 self.refresh_placeholder(cx);
                 native::resign_key(window);
             }
