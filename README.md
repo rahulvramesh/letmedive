@@ -5,6 +5,8 @@ in the spirit of OpenAI's Skydive. It sees the screen, reads every app's
 accessibility tree, and clicks and types for you with its own cursor. Your
 mouse stays yours.
 
+[Explore the features with screenshots and videos](docs/FEATURES.md) · [Install](#install) · [Latest release](../../releases/latest)
+
 [![Letmedive demo: it circles the message box, sends a message after a review countdown, remembers the follow-up, and types in TextEdit while you talk](docs/images/demo.gif)](docs/demo.mp4)
 
 *The demo above plays at double speed. [Watch the full 2-minute video with
